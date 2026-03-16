@@ -1,0 +1,82 @@
+name: ragedy_ann_fresh
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+
+services:
+  db:
+    <<: *service-defaults
+    image: postgres:16
+    environment:
+      POSTGRES_DB: litellm
+      POSTGRES_USER: llmproxy
+      POSTGRES_PASSWORD: dbpassword9090
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -d litellm -U llmproxy
+      interval: 1s
+      timeout: 5s
+      retries: 10
+
+  litellm:
+    <<: *service-defaults
+    image: docker.litellm.ai/berriai/litellm:main-stable
+    command:
+      - --config=/app/litellm_config.yaml
+    environment:
+      DATABASE_URL: postgresql://llmproxy:dbpassword9090@db:5432/litellm
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      STORE_MODEL_IN_DB: "True"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "4005:4000"
+    volumes:
+      - ./services/litellm/config/litellm_config.yaml:/app/litellm_config.yaml:ro
+      # Uncomment if the legacy credit enforcement callback is re-enabled.
+      # - ./services/litellm/callbacks:/app/callbacks:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness')"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  open-webui:
+    <<: *service-defaults
+    image: ghcr.io/open-webui/open-webui:main
+    environment:
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET}
+      OPENID_PROVIDER_URL: ${OPENID_PROVIDER_URL}
+      OAUTH_PROVIDER_NAME: ${OAUTH_PROVIDER_NAME}
+      OAUTH_SUB_CLAIM: ${OAUTH_SUB_CLAIM}
+      ENABLE_FORWARD_USER_INFO_HEADERS: ${ENABLE_FORWARD_USER_INFO_HEADERS}
+      ENABLE_OAUTH_SIGNUP: ${ENABLE_OAUTH_SIGNUP}
+      ENABLE_LOGIN_FORM: ${ENABLE_LOGIN_FORM}
+      WEBUI_NAME: ${WEBUI_NAME}
+      OPENAI_API_BASE_URL: ${OPENAI_API_BASE_URL}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      litellm:
+        condition: service_healthy
+    ports:
+      - "3005:8080"
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      - open_webui_data:/app/backend/data
+
+volumes:
+  postgres_data:
+    name: ragedy_ann_fresh_postgres_data
+  open_webui_data:
+    name: ragedy_ann_fresh_open_webui_data

@@ -1,0 +1,29 @@
+# https://docs.litellm.ai/docs/proxy/configs
+# https://docs.litellm.ai/docs/proxy/docker_quick_start
+
+model_list:
+  - model_name: litellm-or-gpt-4o-mini # alias to call model (referenced in openwebui api reqs. to litellm)
+    litellm_params:
+      model: openrouter/openai/gpt-4o-mini # breakdown: first part (openrouter) tells litellm which provider to use, second part is actually sent to that provider
+      api_key: os.environ/OPENROUTER_API_KEY
+
+litellm_settings:
+  # Tag spend logs with immutable OpenWebUI email for reconciliation/reporting.
+  extra_spend_tag_headers:
+    - X-OpenWebUI-User-Email
+  # Uncomment to re-enable the legacy credit enforcement callback.
+  # callbacks:
+  #   - callbacks.credit_enforcer.credit_enforcer
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # can add slack alerting or otherwise if wanted for hanging models, etc.
+
+  # OpenWebUI recommendation:
+  # - User ID -> internal_user
+  # - User Email -> customer (end-user analytics)
+  user_header_mappings:
+    - header_name: X-OpenWebUI-User-Id
+      litellm_user_role: internal_user
+    - header_name: X-OpenWebUI-User-Email
+      litellm_user_role: customer
