@@ -1,4 +1,4 @@
-name: ragedy_ann_fresh
+name: ragedy_ann
 
 x-service-defaults: &service-defaults
   restart: unless-stopped
