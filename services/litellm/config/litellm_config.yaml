@@ -6,6 +6,11 @@ model_list:
     litellm_params:
       model: openrouter/openai/gpt-4o-mini # breakdown: first part (openrouter) tells litellm which provider to use, second part is actually sent to that provider
       api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: diig-rag-agent
+    litellm_params:
+      model: openai/diig-rag-agent
+      api_base: http://rag-agent:8000/v1
+      api_key: unused
 
 litellm_settings:
   # Tag spend logs with immutable OpenWebUI email for reconciliation/reporting.

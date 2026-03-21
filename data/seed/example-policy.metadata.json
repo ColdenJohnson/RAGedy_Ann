@@ -1,0 +1,9 @@
+{
+  "document_id": "vacation-policy",
+  "title": "DIIG Vacation Policy",
+  "source_url": "https://example.local/hr/vacation-policy",
+  "acl": {},
+  "metadata": {
+    "department": "hr"
+  }
+}

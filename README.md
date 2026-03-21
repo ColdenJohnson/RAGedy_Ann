@@ -5,6 +5,7 @@ This repo now runs as a clean, isolated Docker Compose stack from the repository
 ## Services
 
 - `db`: Postgres backing store for LiteLLM
+- `rag-agent`: LangGraph-based RAG agent exposed as an OpenAI-compatible model backend
 - `litellm`: OpenAI-compatible proxy and spend tracking
 - `open-webui`: user-facing chat and document UI
 
@@ -12,20 +13,18 @@ This repo now runs as a clean, isolated Docker Compose stack from the repository
 
 - `compose.yaml`: canonical stack entrypoint
 - `.env` / `.env.example`: single root-level runtime configuration
+- `data/seed/`: `.txt` documents to ingest into Qdrant Cloud
+- `services/rag-agent/`: LangGraph RAG agent service, retrieval layer, and ingestion CLI
 - `services/litellm/`: LiteLLM config
 - `services/open-webui/`: Open WebUI customization area
 
 ## Start the stack
 
 ```bash
-docker compose up -d
-```
-
-Use this from the repo root only. If you later add custom Dockerfiles for service patches, switch to:
-
-```bash
 docker compose up -d --build
 ```
+
+Use this from the repo root only.
 
 ## Required config
 
@@ -36,6 +35,13 @@ Required LiteLLM values:
 - `LITELLM_MASTER_KEY`
 - `LITELLM_SALT_KEY`
 - `OPENROUTER_API_KEY`
+
+Required RAG values:
+
+- `QDRANT_URL`
+- `QDRANT_API_KEY`
+- `QDRANT_COLLECTION_NAME`
+- `COHERE_API_KEY`
 
 Open WebUI and OIDC settings also live in the same root `.env`.
 
@@ -49,9 +55,60 @@ The base URL is already wired to the internal Compose network as `http://litellm
 
 This stack uses a fresh Compose project name and fresh named volumes, so it does not reuse the older LiteLLM or Open WebUI data volumes.
 
+## RAG model routing
+
+LiteLLM now exposes a second model alias:
+
+- `diig-rag-agent`
+
+Open WebUI can call this model through LiteLLM with no frontend changes because LiteLLM routes it to the internal `rag-agent` service, which exposes `/v1/chat/completions` and `/v1/models`.
+
+The `rag-agent` service is stateless and separated into:
+
+- LangGraph workflow orchestration
+- Qdrant retrieval
+- Cohere embeddings
+- internal answer generation via LiteLLM model alias `litellm-or-gpt-4o-mini`
+
+## Ingest `.txt` documents into Qdrant Cloud
+
+Put `.txt` files under [`data/seed`](/Users/colden/Documents/VSCode/RAGedy_Ann/data/seed).
+
+Optional metadata sidecar:
+
+- `your-file.txt`
+- `your-file.metadata.json`
+
+Example metadata file:
+
+```json
+{
+  "document_id": "policy-001",
+  "title": "Vacation Policy",
+  "source_url": "https://example.com/policies/vacation",
+  "acl": {},
+  "metadata": {
+    "department": "people"
+  }
+}
+```
+
+To ingest or re-ingest the seed directory:
+
+```bash
+docker compose run --rm rag-agent python -m diig_rag_agent.ingest --input-dir /app/data/seed
+```
+
+To recreate the collection before ingesting:
+
+```bash
+docker compose run --rm rag-agent python -m diig_rag_agent.ingest --input-dir /app/data/seed --recreate
+```
+
 ## Endpoints
 
 - Open WebUI: http://localhost:3005
 - LiteLLM admin/UI: http://localhost:4005/ui
 - LiteLLM API: http://localhost:4005
+- RAG agent health: internal only at `http://rag-agent:8000/health/live`
 - Postgres: internal only (not published to the host)

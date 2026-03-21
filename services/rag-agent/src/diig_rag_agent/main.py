@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from .generation import LiteLLMChatClient
+from .graph import RagWorkflow
+from .retrieval import Retriever
+from .schemas import ChatCompletionRequest
+from .settings import Settings, get_settings
+
+
+def _normalize_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(part for part in parts if part)
+    return str(content)
+
+
+def _normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for message in messages:
+        role = str(message.get("role") or "").strip()
+        if not role:
+            continue
+
+        normalized_message: dict[str, Any] = {
+            "role": role,
+            "content": _normalize_content(message.get("content")),
+        }
+
+        if isinstance(message.get("name"), str):
+            normalized_message["name"] = message["name"]
+        if isinstance(message.get("tool_call_id"), str):
+            normalized_message["tool_call_id"] = message["tool_call_id"]
+
+        normalized.append(normalized_message)
+
+    return normalized
+
+
+def _latest_user_query(messages: list[dict[str, Any]]) -> str | None:
+    for message in reversed(messages):
+        if message.get("role") == "user" and message.get("content"):
+            return str(message["content"]).strip()
+    return None
+
+
+def _extract_filters(request: ChatCompletionRequest) -> dict[str, Any]:
+    extra_body = request.extra_body or {}
+    metadata = request.metadata or {}
+
+    for container in (extra_body, metadata):
+        candidate = container.get("filters")
+        if isinstance(candidate, dict):
+            return candidate
+    return {}
+
+
+def _extract_top_k(request: ChatCompletionRequest, default_top_k: int) -> int:
+    extra_body = request.extra_body or {}
+    metadata = request.metadata or {}
+    raw_value = extra_body.get("top_k", metadata.get("top_k"))
+    try:
+        parsed = int(raw_value)
+    except (TypeError, ValueError):
+        return default_top_k
+    return max(1, min(parsed, 12))
+
+
+def _sum_usage(*usage_items: dict[str, int]) -> dict[str, int]:
+    prompt_tokens = sum(item.get("prompt_tokens", 0) for item in usage_items)
+    completion_tokens = sum(item.get("completion_tokens", 0) for item in usage_items)
+    total_tokens = sum(item.get("total_tokens", 0) for item in usage_items)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
+def _build_completion_payload(
+    *,
+    request_model: str,
+    answer_text: str,
+    usage: dict[str, int],
+    created: int,
+    completion_id: str,
+) -> dict[str, Any]:
+    return {
+        "id": completion_id,
+        "object": "chat.completion",
+        "created": created,
+        "model": request_model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": answer_text,
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": usage,
+    }
+
+
+def _build_streaming_response(
+    *,
+    request_model: str,
+    answer_text: str,
+    created: int,
+    completion_id: str,
+) -> StreamingResponse:
+    first_chunk = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": request_model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "content": answer_text,
+                },
+                "finish_reason": None,
+            }
+        ],
+    }
+    final_chunk = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": request_model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+
+    async def event_stream():
+        yield f"data: {json.dumps(first_chunk)}\n\n"
+        yield f"data: {json.dumps(final_chunk)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    retriever = Retriever(settings)
+    retriever.store.ensure_collection()
+    app.state.settings = settings
+    app.state.retriever = retriever
+    app.state.workflow = RagWorkflow(
+        llm_client=LiteLLMChatClient(settings),
+        retriever=retriever,
+    )
+    yield
+
+
+app = FastAPI(title="DIIG RAG Agent", version="0.1.0", lifespan=lifespan)
+
+
+@app.get("/health/live")
+def health_live() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def health_ready() -> dict[str, Any]:
+    retriever: Retriever = app.state.retriever
+    settings: Settings = app.state.settings
+    return {
+        "status": "ok",
+        "collection_name": settings.qdrant_collection_name,
+        "collection_exists": retriever.store.collection_exists(),
+    }
+
+
+@app.get("/v1/models")
+def list_models() -> dict[str, Any]:
+    settings: Settings = app.state.settings
+    created = int(time.time())
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": settings.service_model_name,
+                "object": "model",
+                "created": created,
+                "owned_by": settings.service_name,
+            }
+        ],
+    }
+
+
+@app.post("/v1/chat/completions")
+def chat_completions(request: ChatCompletionRequest):
+    settings: Settings = app.state.settings
+    workflow: RagWorkflow = app.state.workflow
+
+    normalized_messages = _normalize_messages(request.messages)
+    user_query = _latest_user_query(normalized_messages)
+    if not user_query:
+        raise HTTPException(status_code=400, detail="At least one user message is required.")
+
+    filters = _extract_filters(request)
+    top_k = _extract_top_k(request, settings.retrieval_top_k)
+
+    try:
+        state = workflow.run(
+            messages=normalized_messages,
+            user_query=user_query,
+            filters=filters,
+            top_k=top_k,
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+            top_p=request.top_p,
+        )
+    except Exception as exc:  # pragma: no cover - surfaced as API error
+        raise HTTPException(status_code=502, detail=f"RAG agent execution failed: {exc}") from exc
+
+    answer_text = str(state.get("answer_text") or "").strip()
+    if not answer_text:
+        raise HTTPException(status_code=502, detail="RAG agent produced an empty answer.")
+
+    usage = _sum_usage(
+        state.get("planner_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+        state.get("answer_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+    )
+    created = int(time.time())
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+
+    if request.stream:
+        return _build_streaming_response(
+            request_model=request.model,
+            answer_text=answer_text,
+            created=created,
+            completion_id=completion_id,
+        )
+
+    payload = _build_completion_payload(
+        request_model=request.model,
+        answer_text=answer_text,
+        usage=usage,
+        created=created,
+        completion_id=completion_id,
+    )
+    return JSONResponse(payload)

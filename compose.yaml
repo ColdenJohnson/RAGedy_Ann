@@ -23,6 +23,38 @@ services:
       timeout: 5s
       retries: 10
 
+  rag-agent:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: services/rag-agent/Dockerfile
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      LITELLM_INTERNAL_API_BASE: http://litellm:4000/v1
+      RAG_AGENT_MODEL_NAME: ${RAG_AGENT_MODEL_NAME:-diig-rag-agent}
+      RAG_GENERATION_MODEL: ${RAG_GENERATION_MODEL:-litellm-or-gpt-4o-mini}
+      QDRANT_URL: ${QDRANT_URL}
+      QDRANT_API_KEY: ${QDRANT_API_KEY}
+      QDRANT_COLLECTION_NAME: ${QDRANT_COLLECTION_NAME:-qdrant_collection_diig_rag}
+      QDRANT_VECTOR_SIZE: ${QDRANT_VECTOR_SIZE:-1536}
+      COHERE_API_KEY: ${COHERE_API_KEY}
+      COHERE_EMBED_MODEL: ${COHERE_EMBED_MODEL:-embed-v4.0}
+      COHERE_EMBED_BATCH_SIZE: ${COHERE_EMBED_BATCH_SIZE:-32}
+      RAG_RETRIEVAL_TOP_K: ${RAG_RETRIEVAL_TOP_K:-6}
+      RAG_CHUNK_SIZE: ${RAG_CHUNK_SIZE:-1200}
+      RAG_CHUNK_OVERLAP: ${RAG_CHUNK_OVERLAP:-200}
+      RAG_REQUEST_TIMEOUT_SECONDS: ${RAG_REQUEST_TIMEOUT_SECONDS:-120}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
   litellm:
     <<: *service-defaults
     image: docker.litellm.ai/berriai/litellm:main-stable
@@ -69,6 +101,8 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     depends_on:
       litellm:
+        condition: service_healthy
+      rag-agent:
         condition: service_healthy
     ports:
       - "3005:8080"
