@@ -11,6 +11,8 @@ services:
       POSTGRES_DB: litellm
       POSTGRES_USER: llmproxy
       POSTGRES_PASSWORD: dbpassword9090
+    ports:
+      - "127.0.0.1:5433:5432"     # Temporary local-only port mapping for TablePlus; remove later.
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
