@@ -120,7 +120,7 @@ def _build_completion_payload(
         "usage": usage,
     }
 
-
+# TODO: currently a) does not do streaming and b) does not show tool calls
 def _build_streaming_response(
     *,
     request_model: str,
