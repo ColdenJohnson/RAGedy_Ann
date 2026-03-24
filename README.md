@@ -14,6 +14,8 @@ This repo now runs as a clean, isolated Docker Compose stack from the repository
 - `compose.yaml`: canonical stack entrypoint
 - `.env` / `.env.example`: single root-level runtime configuration
 - `data/seed/`: `.txt` documents to ingest into Qdrant Cloud
+- `data/documents/`: DOCX documents for the separate Unstructured ingestion pipeline
+- `pipelines/document-ingestion/`: standalone DOCX chunking and indexing stack
 - `services/rag-agent/`: LangGraph RAG agent service, retrieval layer, and ingestion CLI
 - `services/litellm/`: LiteLLM config
 - `services/open-webui/`: Open WebUI customization area
@@ -70,7 +72,52 @@ The `rag-agent` service is stateless and separated into:
 - Cohere embeddings
 - internal answer generation via LiteLLM model alias `litellm-or-gpt-4o-mini`
 
-## Ingest `.txt` documents into Qdrant Cloud
+## Ingest DOCX documents with Unstructured
+
+The primary document ingestion flow now lives outside the main runtime stack in [`pipelines/document-ingestion`](/Users/colden/Documents/VSCode/RAGedy_Ann/pipelines/document-ingestion).
+
+It uses:
+
+- a local Unstructured API container
+- a separate one-off ingestion runner container
+- the existing Cohere and Qdrant configuration from the root [`.env`](/Users/colden/Documents/VSCode/RAGedy_Ann/.env)
+
+Default document location:
+
+- [`data/documents`](/Users/colden/Documents/VSCode/RAGedy_Ann/data/documents)
+
+Start the local Unstructured API:
+
+```bash
+docker compose -f pipelines/document-ingestion/compose.yaml up -d unstructured
+```
+
+Run DOCX ingestion:
+
+```bash
+docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
+```
+
+If you changed the ingestion code, rebuild the runner image first:
+
+```bash
+docker compose -f pipelines/document-ingestion/compose.yaml build ingest
+docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
+```
+
+Recreate the Qdrant collection before ingestion:
+
+```bash
+docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest --recreate
+```
+
+To stop the pipeline stack:
+
+```bash
+docker compose -f pipelines/document-ingestion/compose.yaml down
+```
+
+## Legacy `.txt` seed ingest
 
 Put `.txt` files under [`data/seed`](/Users/colden/Documents/VSCode/RAGedy_Ann/data/seed).
 
@@ -112,3 +159,10 @@ docker compose run --rm rag-agent python -m diig_rag_agent.ingest --input-dir /a
 - LiteLLM API: http://localhost:4005
 - RAG agent health: internal only at `http://rag-agent:8000/health/live`
 - Postgres: internal only (not published to the host)
+
+
+
+TO RUN INGESTION:
+
+docker compose -f pipelines/document-ingestion/compose.yaml build ingest
+docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
