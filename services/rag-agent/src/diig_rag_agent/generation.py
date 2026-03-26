@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
 
 from .settings import Settings
+
+logger = logging.getLogger("uvicorn.error")
 
 RETRIEVE_TOOL = {
     "type": "function",
@@ -49,7 +52,6 @@ You have exactly one tool: retrieve_chunks(query, filters, top_k).
 Use the tool for factual questions that depend on source documents, policies, procedures, product information, or any repository knowledge. You may skip retrieval only for pure greetings, acknowledgements, or simple meta conversation that does not require external knowledge.
 
 When you call the tool:
-- write the query in the user's language
 - preserve names, acronyms, and product terms
 - keep filters empty unless the caller already supplied them or the user explicitly requested filtering
 - choose a reasonable top_k between 3 and 8
@@ -93,6 +95,12 @@ class LiteLLMChatClient:
         tool_calls = message.get("tool_calls") or []
         usage = _usage_dict(response.get("usage"))
 
+        if tool_calls:
+            logger.info(
+                "RAG planner tool calls: %s",
+                json.dumps(tool_calls, ensure_ascii=False, default=str),
+            )
+
         if not tool_calls:
             return (
                 {
@@ -134,8 +142,10 @@ class LiteLLMChatClient:
         max_tokens: int | None,
         top_p: float | None,
     ) -> tuple[str, dict[str, int]]:
-        system_prompt = f"""You are DIIG's retrieval-augmented assistant.
+        system_prompt = f"""You are Duke Impact Investing Group's (DIIG's) assistant, intended to help analysts answer any and all questions.
 
+Answer length should not be excessively long, and should be kept focused and concrete based on source information.
+        
 Use the retrieval context below to answer the user's question. If the retrieved context does not contain enough information, say so plainly.
 
 Rules:
@@ -145,7 +155,7 @@ Rules:
 - Reuse the same citation number when you cite the same chunk again.
 - Do not invent citations.
 - Do not add a sources list or citation appendix.
-- Do not use any emojis in your answer, or the title of the chat.
+
 
 Retrieved context:
 {formatted_context}

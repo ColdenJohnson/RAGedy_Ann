@@ -115,7 +115,7 @@ class RagWorkflow:
                     },
                 },
                 ensure_ascii=False,
-            ),
+            ), 
         )
         chunks = self._retriever.retrieve_chunks(
             query,

@@ -177,3 +177,5 @@ docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
 
 docker compose --profile stock up -d
 
+docker compose logs -f rag-agent
+
