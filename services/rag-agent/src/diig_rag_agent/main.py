@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from .generation import LiteLLMChatClient
 from .graph import RagWorkflow
 from .retrieval import Retriever
-from .schemas import ChatCompletionRequest
+from .schemas import ChatCompletionRequest, CitationSource
 from .settings import Settings, get_settings
 
 
@@ -98,6 +98,7 @@ def _build_completion_payload(
     *,
     request_model: str,
     answer_text: str,
+    sources: list[dict[str, Any]],
     usage: dict[str, int],
     created: int,
     completion_id: str,
@@ -113,10 +114,12 @@ def _build_completion_payload(
                 "message": {
                     "role": "assistant",
                     "content": answer_text,
+                    "sources": sources,
                 },
                 "finish_reason": "stop",
             }
         ],
+        "sources": sources,
         "usage": usage,
     }
 
@@ -125,6 +128,7 @@ def _build_streaming_response(
     *,
     request_model: str,
     answer_text: str,
+    sources: list[dict[str, Any]],
     created: int,
     completion_id: str,
 ) -> StreamingResponse:
@@ -138,6 +142,22 @@ def _build_streaming_response(
                 "index": 0,
                 "delta": {
                     "role": "assistant",
+                    "sources": sources,
+                },
+                "finish_reason": None,
+            }
+        ],
+        "sources": sources,
+    }
+    content_chunk = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": request_model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {
                     "content": answer_text,
                 },
                 "finish_reason": None,
@@ -160,10 +180,81 @@ def _build_streaming_response(
 
     async def event_stream():
         yield f"data: {json.dumps(first_chunk)}\n\n"
+        yield f"data: {json.dumps(content_chunk)}\n\n"
         yield f"data: {json.dumps(final_chunk)}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+def _build_openwebui_sources(citation_sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    for raw_source in citation_sources:
+        citation = CitationSource.model_validate(raw_source)
+        display_name = _citation_display_name(citation)
+        metadata = {
+            "citation_id": citation.citation_id,
+            "source": citation.chunk_id,
+            "name": display_name,
+            "document_id": citation.document_id,
+            "chunk_id": citation.chunk_id,
+            "chunk_location": citation.chunk_location,
+            "title": citation.title,
+        }
+        if citation.source_url:
+            metadata["source_url"] = citation.source_url
+        if citation.score is not None:
+            metadata["score"] = citation.score
+        page = _zero_based_page(citation.metadata)
+        if page is not None:
+            metadata["page"] = page
+
+        for key in ("file_name", "file_path", "source_format", "chunk_index"):
+            value = citation.metadata.get(key)
+            if value not in (None, "", []):
+                metadata[key] = value
+
+        metadata["debug"] = {
+            "citation_id": citation.citation_id,
+            "chunk_id": citation.chunk_id,
+            "document_id": citation.document_id,
+            "title": citation.title,
+            "source_url": citation.source_url,
+            "chunk_location": citation.chunk_location,
+            "score": citation.score,
+            "acl": citation.acl,
+            "chunk_metadata": citation.metadata,
+        }
+
+        sources.append(
+            {
+                "source": {
+                    "id": citation.chunk_id,
+                    "name": display_name,
+                    "type": "rag_chunk",
+                    **({"url": citation.source_url} if citation.source_url else {}),
+                },
+                "document": [citation.text],
+                "metadata": [metadata],
+            }
+        )
+
+    return sources
+
+
+def _citation_display_name(citation: CitationSource) -> str:
+    title = citation.title.strip() if citation.title.strip() else citation.document_id
+    location = (citation.chunk_location or "").strip()
+    return f"{title} ({location})" if location else title
+
+
+def _zero_based_page(metadata: dict[str, Any]) -> int | None:
+    raw_page = metadata.get("page_number")
+    try:
+        page_number = int(raw_page)
+    except (TypeError, ValueError):
+        return None
+    return max(page_number - 1, 0)
 
 
 @asynccontextmanager
@@ -245,6 +336,7 @@ def chat_completions(request: ChatCompletionRequest):
     answer_text = str(state.get("answer_text") or "").strip()
     if not answer_text:
         raise HTTPException(status_code=502, detail="RAG agent produced an empty answer.")
+    sources = _build_openwebui_sources(state.get("citation_sources", []))
 
     usage = _sum_usage(
         state.get("planner_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
@@ -257,6 +349,7 @@ def chat_completions(request: ChatCompletionRequest):
         return _build_streaming_response(
             request_model=request.model,
             answer_text=answer_text,
+            sources=sources,
             created=created,
             completion_id=completion_id,
         )
@@ -264,6 +357,7 @@ def chat_completions(request: ChatCompletionRequest):
     payload = _build_completion_payload(
         request_model=request.model,
         answer_text=answer_text,
+        sources=sources,
         usage=usage,
         created=created,
         completion_id=completion_id,

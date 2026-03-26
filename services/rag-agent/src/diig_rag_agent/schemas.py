@@ -33,11 +33,15 @@ class RetrievedChunk(BaseModel):
 
 class CitationSource(BaseModel):
     citation_id: int
+    chunk_id: str
     document_id: str
     title: str
     source_url: str | None = None
+    chunk_location: str | None = None
     acl: dict[str, Any] = Field(default_factory=dict)
-    locations: list[str] = Field(default_factory=list)
+    text: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    score: float | None = None
 
 
 class RetrievalPlan(BaseModel):

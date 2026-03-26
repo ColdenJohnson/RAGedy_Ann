@@ -107,6 +107,7 @@ services:
       ENABLE_FORWARD_USER_INFO_HEADERS: ${ENABLE_FORWARD_USER_INFO_HEADERS}
       ENABLE_OAUTH_SIGNUP: ${ENABLE_OAUTH_SIGNUP}
       ENABLE_LOGIN_FORM: ${ENABLE_LOGIN_FORM}
+      RAG_AGENT_MODEL_NAME: ${RAG_AGENT_MODEL_NAME:-diig-rag-agent}
     depends_on:
       litellm:
         condition: service_healthy

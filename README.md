@@ -175,5 +175,5 @@ TO RUN INGESTION:
 docker compose -f pipelines/document-ingestion/compose.yaml build ingest
 docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
 
-
+docker compose --profile stock up -d
 

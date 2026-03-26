@@ -141,9 +141,10 @@ Use the retrieval context below to answer the user's question. If the retrieved 
 Rules:
 - Ground factual claims in the retrieved context.
 - Use inline citations like [1], [2], etc. for claims supported by the context.
-- Reuse the same citation number for the same source document.
+- Each citation number refers to exactly one retrieved chunk.
+- Reuse the same citation number when you cite the same chunk again.
 - Do not invent citations.
-- Do not add a sources list; the service will append the canonical source list.
+- Do not add a sources list or citation appendix.
 - Do not use any emojis in your answer, or the title of the chat.
 
 Retrieved context:
