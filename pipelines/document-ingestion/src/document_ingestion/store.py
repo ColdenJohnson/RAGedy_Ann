@@ -69,6 +69,12 @@ class QdrantChunkStore:
             field_schema=models.PayloadSchemaType.KEYWORD,
             wait=True,
         )
+        self._client.create_payload_index(
+            collection_name=self._settings.qdrant_collection_name,
+            field_name="chunk_type",
+            field_schema=models.PayloadSchemaType.KEYWORD,
+            wait=True,
+        )
 
     def delete_document(self, document_id: str) -> None:
         selector = models.FilterSelector(

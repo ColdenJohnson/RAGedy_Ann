@@ -31,12 +31,14 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     input_dir: str = "/workspace/input"
-    file_glob: str = "*.docx"
+    file_glob: str = "*"
 
     unstructured_url: str = "http://unstructured:8000/general/v0/general"
     unstructured_api_key: str | None = None
     unstructured_wait_timeout_seconds: float = 90.0
     request_timeout_seconds: float = 120.0
+    pdf_strategy: str = "hi_res"
+    pptx_strategy: str = "hi_res"
 
     qdrant_url: str
     qdrant_api_key: str
@@ -65,6 +67,8 @@ class Settings(BaseModel):
         "qdrant_collection_name",
         "cohere_api_key",
         "cohere_embed_model",
+        "pdf_strategy",
+        "pptx_strategy",
     )
     @classmethod
     def _strip_required_values(cls, value: str) -> str:
@@ -86,7 +90,7 @@ class Settings(BaseModel):
 def get_settings() -> Settings:
     return Settings(
         input_dir=os.getenv("DOC_INGEST_INPUT_DIR", "/workspace/input"),
-        file_glob=os.getenv("DOC_INGEST_FILE_GLOB", "*.docx"),
+        file_glob=os.getenv("DOC_INGEST_FILE_GLOB", "*"),
         unstructured_url=os.getenv(
             "DOC_INGEST_UNSTRUCTURED_URL",
             "http://unstructured:8000/general/v0/general",
@@ -100,6 +104,8 @@ def get_settings() -> Settings:
             "DOC_INGEST_REQUEST_TIMEOUT_SECONDS",
             _env_float("RAG_REQUEST_TIMEOUT_SECONDS", 120.0),
         ),
+        pdf_strategy=os.getenv("DOC_INGEST_PDF_STRATEGY", "hi_res"),
+        pptx_strategy=os.getenv("DOC_INGEST_PPTX_STRATEGY", "hi_res"),
         qdrant_url=os.getenv("QDRANT_URL", ""),
         qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
         qdrant_collection_name=os.getenv(

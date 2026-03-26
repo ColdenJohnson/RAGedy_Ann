@@ -10,19 +10,45 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .chunking import build_chunks
+from .chunking import build_document_chunks
 from .settings import get_settings
 from .store import CohereEmbedder, QdrantChunkStore, make_point
-from .unstructured_api import UnstructuredClient
+from .unstructured_api import (
+    DOCX_MIME_TYPE,
+    PDF_MIME_TYPE,
+    PPTX_MIME_TYPE,
+    UnstructuredClient,
+)
+
+SUPPORTED_DOCUMENT_TYPES: dict[str, dict[str, Any]] = {
+    ".docx": {
+        "doc_type": "docx",
+        "mime_type": DOCX_MIME_TYPE,
+        "extract_image_block_types": (),
+        "extra_fields": (),
+    },
+    ".pdf": {
+        "doc_type": "pdf",
+        "mime_type": PDF_MIME_TYPE,
+        "extract_image_block_types": ("Image", "Table"),
+        "extra_fields": (),
+    },
+    ".pptx": {
+        "doc_type": "pptx",
+        "mime_type": PPTX_MIME_TYPE,
+        "extract_image_block_types": (),
+        "extra_fields": (("include_slide_notes", "false"),),
+    },
+}
 
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Partition DOCX files with Unstructured and index them into Qdrant.",
+        description="Partition DOCX, PDF, and PPTX files with Unstructured and index them into Qdrant.",
     )
     parser.add_argument(
         "--input-dir",
-        help="Directory to scan recursively for DOCX files.",
+        help="Directory to scan recursively for DOCX, PDF, and PPTX files.",
     )
     parser.add_argument(
         "--pattern",
@@ -77,9 +103,20 @@ def _collect_documents(input_dir: Path, pattern: str) -> list[Path]:
         path
         for path in input_dir.rglob("*")
         if path.is_file()
-        and path.suffix.lower() == ".docx"
+        and path.suffix.lower() in SUPPORTED_DOCUMENT_TYPES
         and fnmatch.fnmatch(path.name, pattern)
     )
+
+
+def _document_config(file_path: Path, settings) -> dict[str, Any]:
+    config = dict(SUPPORTED_DOCUMENT_TYPES[file_path.suffix.lower()])
+    if config["doc_type"] == "pdf":
+        config["strategy"] = settings.pdf_strategy
+    elif config["doc_type"] == "pptx":
+        config["strategy"] = settings.pptx_strategy
+    else:
+        config["strategy"] = None
+    return config
 
 
 def main() -> int:
@@ -100,7 +137,7 @@ def main() -> int:
 
     documents = _collect_documents(input_dir, pattern)
     if not documents:
-        print(f"No DOCX files found under {input_dir} matching {pattern}")
+        print(f"No supported documents found under {input_dir} matching {pattern}")
         return 0
 
     embedder = CohereEmbedder(settings)
@@ -111,6 +148,9 @@ def main() -> int:
 
     for file_path in documents:
         try:
+            document_config = _document_config(file_path, settings)
+            doc_type = str(document_config["doc_type"])
+            mime_type = str(document_config["mime_type"])
             sidecar = _load_sidecar_metadata(file_path)
             document_id = str(sidecar.get("document_id") or _slugify(file_path.stem))
             title = str(sidecar.get("title") or _title_from_filename(file_path))
@@ -118,10 +158,16 @@ def main() -> int:
             acl = sidecar.get("acl") if isinstance(sidecar.get("acl"), dict) else {}
             extra_metadata = sidecar.get("metadata") if isinstance(sidecar.get("metadata"), dict) else {}
 
-            element_dicts = unstructured.partition_docx(file_path)
-            # print(f"DEBUG: element_dicts = {json.dumps(element_dicts, indent=2, default=str)}") # Temp
-            chunks = build_chunks(
+            element_dicts = unstructured.partition_file(
+                file_path,
+                mime_type=mime_type,
+                strategy=document_config.get("strategy"),
+                extract_image_block_types=document_config.get("extract_image_block_types"),
+                extra_fields=document_config.get("extra_fields"),
+            )
+            chunk_build = build_document_chunks(
                 element_dicts,
+                doc_type=doc_type,
                 max_characters=settings.chunk_max_characters,
                 new_after_n_chars=settings.chunk_soft_max_characters,
                 overlap=settings.chunk_overlap,
@@ -129,7 +175,9 @@ def main() -> int:
                 multipage_sections=settings.chunk_multipage_sections,
                 combine_text_under_n_chars=settings.chunk_combine_text_under_n_chars,
             )
-            # print(f"DEBUG: chunks = {json.dumps([{'text': chunk.text, 'location': chunk.location, 'index': chunk.index, 'metadata': chunk.metadata} for chunk in chunks], indent=2, default=str)}")  # Temp
+            chunks = chunk_build.chunks
+            for skipped_message in chunk_build.skipped_messages:
+                print(f"{file_path.name}: {skipped_message}")
             if not chunks:
                 raise RuntimeError("document produced no chunks")
 
@@ -148,21 +196,27 @@ def main() -> int:
             ingested_at = datetime.now(tz=UTC).isoformat()
 
             points = []
-            for chunk, vector in zip(chunks, embeddings, strict=True):
+            for chunk_index, (chunk, vector) in enumerate(
+                zip(chunks, embeddings, strict=True),
+                start=1,
+            ):
                 payload = {
                     "document_id": document_id,
                     "title": title,
                     "source_url": source_url,
                     "chunk_location": chunk.location,
+                    "chunk_type": chunk.chunk_type,
                     "acl": acl,
                     "text": chunk.text,
-                    "doc_type": "docx",
+                    "doc_type": doc_type,
                     "metadata": {
                         **extra_metadata,
                         **chunk.metadata,
-                        "chunk_index": chunk.index,
+                        "chunk_index": chunk_index,
                         "file_name": file_path.name,
                         "file_path": relative_path,
+                        "source_format": doc_type,
+                        "file_mime_type": mime_type,
                         "source_file_sha256": document_sha256,
                         "source_modified_at": source_modified_at,
                         "ingested_at": ingested_at,
@@ -171,7 +225,7 @@ def main() -> int:
                 points.append(
                     make_point(
                         document_id=document_id,
-                        chunk_index=chunk.index,
+                        chunk_index=chunk_index,
                         vector=vector,
                         payload=payload,
                     )

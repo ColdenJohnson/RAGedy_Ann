@@ -5,13 +5,15 @@ This pipeline is intentionally separate from the root `compose.yaml`.
 It runs two containers from its own Compose stack:
 
 - `unstructured`: local Unstructured API used to partition documents
-- `ingest`: one-off DOCX chunking and indexing runner
+- `ingest`: one-off DOCX/PDF/PPTX chunking and indexing runner
 
 ## Default input
 
-The runner reads DOCX files from `data/documents` by default through the mounted host path configured in `.env` or the compose default.
+The runner reads DOCX, PDF, and PPTX files from `data/documents` by default through the mounted host path configured in `.env` or the compose default.
 
 If you set `DOC_INGEST_HOST_INPUT_DIR` in the root `.env`, use a path that is either absolute or relative to `pipelines/document-ingestion/compose.yaml`.
+
+The default `DOC_INGEST_FILE_GLOB` is `*`; the runner filters to supported document extensions internally.
 
 ## Commands
 
@@ -54,3 +56,10 @@ Stop the pipeline stack:
 ```bash
 docker compose -f pipelines/document-ingestion/compose.yaml down
 ```
+
+Behavior notes:
+
+- PDF text is chunked similarly to DOCX text.
+- PPTX chunks are slide-scoped and never merge across slides.
+- PDF/PPTX tables and figures are stored as separate searchable chunks.
+- Speaker notes are ignored.

@@ -14,8 +14,8 @@ This repo now runs as a clean, isolated Docker Compose stack from the repository
 - `compose.yaml`: canonical stack entrypoint
 - `.env` / `.env.example`: single root-level runtime configuration
 - `data/seed/`: `.txt` documents to ingest into Qdrant Cloud
-- `data/documents/`: DOCX documents for the separate Unstructured ingestion pipeline
-- `pipelines/document-ingestion/`: standalone DOCX chunking and indexing stack
+- `data/documents/`: DOCX, PDF, and PPTX documents for the separate Unstructured ingestion pipeline
+- `pipelines/document-ingestion/`: standalone document chunking and indexing stack
 - `services/rag-agent/`: LangGraph RAG agent service, retrieval layer, and ingestion CLI
 - `services/litellm/`: LiteLLM config
 - `services/open-webui/`: Open WebUI customization area
@@ -72,7 +72,7 @@ The `rag-agent` service is stateless and separated into:
 - Cohere embeddings
 - internal answer generation via LiteLLM model alias `litellm-or-gpt-4o-mini`
 
-## Ingest DOCX documents with Unstructured
+## Ingest DOCX, PDF, and PPTX documents with Unstructured
 
 The primary document ingestion flow now lives outside the main runtime stack in [`pipelines/document-ingestion`](/Users/colden/Documents/VSCode/RAGedy_Ann/pipelines/document-ingestion).
 
@@ -86,13 +86,21 @@ Default document location:
 
 - [`data/documents`](/Users/colden/Documents/VSCode/RAGedy_Ann/data/documents)
 
+Default supported file types:
+
+- `.docx`
+- `.pdf`
+- `.pptx`
+
+The default ingest glob is now `*`; the pipeline filters to those supported extensions internally.
+
 Start the local Unstructured API:
 
 ```bash
 docker compose -f pipelines/document-ingestion/compose.yaml up -d unstructured
 ```
 
-Run DOCX ingestion:
+Run document ingestion:
 
 ```bash
 docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest

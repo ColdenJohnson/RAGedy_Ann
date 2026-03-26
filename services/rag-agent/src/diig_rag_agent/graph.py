@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import logging
 from collections import OrderedDict
 from typing import Any, TypedDict
 
@@ -8,6 +10,8 @@ from langgraph.graph import END, START, StateGraph
 from .generation import LiteLLMChatClient
 from .retrieval import Retriever
 from .schemas import CitationSource, RetrievedChunk
+
+logger = logging.getLogger("uvicorn.error")
 
 
 class RagGraphState(TypedDict, total=False):
@@ -96,17 +100,36 @@ class RagWorkflow:
 
     def _retrieve_chunks(self, state: RagGraphState) -> dict[str, Any]:
         plan = state.get("retrieval_plan") or {}
+        query = str(plan.get("query") or state["user_query"])
+        filters = plan.get("filters") if isinstance(plan.get("filters"), dict) else {}
+        top_k = int(plan.get("top_k") or state["requested_top_k"])
+        logger.info(
+            "RAG tool call: %s",
+            json.dumps(
+                {
+                    "tool": "retrieve_chunks",
+                    "params": {
+                        "query": query,
+                        "filters": filters,
+                        "top_k": top_k,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        )
         chunks = self._retriever.retrieve_chunks(
-            plan.get("query") or state["user_query"],
-            plan.get("filters") or {},
-            int(plan.get("top_k") or state["requested_top_k"]),
+            query,
+            filters,
+            top_k,
         )
         return {"retrieved_chunks": [chunk.model_dump() for chunk in chunks]}
 
     def _format_context(self, state: RagGraphState) -> dict[str, Any]:
         chunks = [RetrievedChunk.model_validate(chunk) for chunk in state.get("retrieved_chunks", [])]
         if not chunks:
-            return {"formatted_context": "No relevant chunks were retrieved.", "citation_sources": []}
+            formatted_context = "No relevant chunks were retrieved."
+            logger.info("RAG context returned:\n%s", formatted_context)
+            return {"formatted_context": formatted_context, "citation_sources": []}
 
         grouped_sources: OrderedDict[str, dict[str, Any]] = OrderedDict()
         for chunk in chunks:
@@ -162,8 +185,10 @@ class RagWorkflow:
                 )
             )
 
+        formatted_context = "\n\n".join(context_parts)
+        logger.info("RAG context returned:\n%s", formatted_context)
         return {
-            "formatted_context": "\n\n".join(context_parts),
+            "formatted_context": formatted_context,
             "citation_sources": citation_sources,
         }
 

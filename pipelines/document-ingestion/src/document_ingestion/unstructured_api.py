@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 import httpx
@@ -10,6 +10,8 @@ import httpx
 from .settings import Settings
 
 DOCX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PDF_MIME_TYPE = "application/pdf"
+PPTX_MIME_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
 class UnstructuredClient:
@@ -38,20 +40,44 @@ class UnstructuredClient:
             ) from last_error
         raise RuntimeError(f"Timed out waiting for the Unstructured API at {health_url}")
 
-    def partition_docx(self, file_path: Path) -> list[dict[str, Any]]:
+    def partition_file(
+        self,
+        file_path: Path,
+        *,
+        mime_type: str,
+        strategy: str | None = None,
+        extract_image_block_types: Sequence[str] | None = None,
+        extra_fields: Sequence[tuple[str, str]] | None = None,
+    ) -> list[dict[str, Any]]:
         headers = {"accept": "application/json"}
         if self._settings.unstructured_api_key:
             headers["unstructured-api-key"] = self._settings.unstructured_api_key
 
+        data: dict[str, str | list[str]] = {"content_type": mime_type}
+        if strategy:
+            data["strategy"] = strategy
+        block_types = [str(block_type) for block_type in extract_image_block_types or ()]
+        if block_types:
+            data["extract_image_block_types"] = block_types
+        for key, value in extra_fields or ():
+            existing_value = data.get(key)
+            if existing_value is None:
+                data[key] = value
+            elif isinstance(existing_value, list):
+                existing_value.append(value)
+            else:
+                data[key] = [existing_value, value]
+
         with file_path.open("rb") as handle:
             files = {
-                "files": (file_path.name, handle, DOCX_MIME_TYPE),
+                "files": (file_path.name, handle, mime_type),
             }
             try:
                 response = httpx.post(
                     self._settings.unstructured_url,
                     headers=headers,
                     files=files,
+                    data=data,
                     timeout=self._settings.request_timeout_seconds,
                 )
                 response.raise_for_status()
