@@ -1,0 +1,3 @@
+[submodule "services/webui"]
+	path = services/webui
+	url = https://github.com/RAGedy/ragedy-webui.git

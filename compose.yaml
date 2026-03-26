@@ -86,8 +86,19 @@ services:
 
   open-webui:
     <<: *service-defaults
-    image: ghcr.io/open-webui/open-webui:main
+    build:
+      context: ./services/webui
+      dockerfile: Dockerfile
+      args:
+        USE_OLLAMA: "false"
+        USE_CUDA: "false"
+    container_name: open-webui
     environment:
+      OPENAI_API_BASE_URL: http://litellm:4000/v1
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OLLAMA_BASE_URL: ""
+      WEBUI_SECRET_KEY: ""
+      WEBUI_NAME: ${WEBUI_NAME:-RAGedy Ann}
       OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID}
       OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET}
       OPENID_PROVIDER_URL: ${OPENID_PROVIDER_URL}
@@ -96,9 +107,6 @@ services:
       ENABLE_FORWARD_USER_INFO_HEADERS: ${ENABLE_FORWARD_USER_INFO_HEADERS}
       ENABLE_OAUTH_SIGNUP: ${ENABLE_OAUTH_SIGNUP}
       ENABLE_LOGIN_FORM: ${ENABLE_LOGIN_FORM}
-      WEBUI_NAME: ${WEBUI_NAME}
-      OPENAI_API_BASE_URL: ${OPENAI_API_BASE_URL}
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
     depends_on:
       litellm:
         condition: service_healthy
@@ -111,8 +119,31 @@ services:
     volumes:
       - open_webui_data:/app/backend/data
 
+  open-webui-stock:
+    <<: *service-defaults
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: open-webui-stock
+    environment:
+      OPENAI_API_BASE_URL: http://litellm:4000/v1
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OLLAMA_BASE_URL: ""
+      WEBUI_NAME: "Open WebUI (Stock)"
+    depends_on:
+      litellm:
+        condition: service_healthy
+    ports:
+      - "3000:8080"
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      - open_webui_stock_data:/app/backend/data
+    profiles:
+      - stock
+
 volumes:
   postgres_data:
     name: ragedy_ann_fresh_postgres_data
   open_webui_data:
     name: ragedy_ann_fresh_open_webui_data
+  open_webui_stock_data:
+    name: ragedy_ann_stock_open_webui_data

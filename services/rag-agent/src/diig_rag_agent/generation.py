@@ -144,6 +144,7 @@ Rules:
 - Reuse the same citation number for the same source document.
 - Do not invent citations.
 - Do not add a sources list; the service will append the canonical source list.
+- Do not use any emojis in your answer, or the title of the chat.
 
 Retrieved context:
 {formatted_context}
