@@ -119,6 +119,7 @@ services:
     volumes:
       - open_webui_data:/app/backend/data
 
+## Temp profile that only starts unless composed: shows default Open WebUI (not modified)
   open-webui-stock:
     <<: *service-defaults
     image: ghcr.io/open-webui/open-webui:main
