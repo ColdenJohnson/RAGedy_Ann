@@ -60,6 +60,6 @@ docker compose -f pipelines/document-ingestion/compose.yaml down
 Behavior notes:
 
 - PDF text is chunked similarly to DOCX text.
-- PPTX chunks are slide-scoped and never merge across slides.
+- PPTX text remains slide-scoped by default, but weak slides with less than 160 characters merge forward across up to 3 slides.
 - PDF/PPTX tables and figures are stored as separate searchable chunks.
 - Speaker notes are ignored.
