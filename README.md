@@ -177,6 +177,7 @@ docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
 Note: optional --recreate flag can be passed in
 
 docker compose up -d --build rag-agent
+Note: optional docker compose up -d --build --force-recreate rag-agent
 docker compose logs -f rag-agent
 
 

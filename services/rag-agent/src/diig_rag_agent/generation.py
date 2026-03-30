@@ -73,6 +73,8 @@ When you call the tool:
 - increase k_lexical when exact names, IDs, acronyms, quoted phrases, or specific keywords matter
 - increase k_dense when the query is broader, conceptual, or paraphrased
 - keep at least one of k_dense or k_lexical above 0
+- for queries about a specific person plus multiple attributes or subquestions, preserve all high-signal terms in the retrieval query and do not compress away constraints like hobbies, roles, or document types
+- for exact-name or entity-centric queries, use a wider lexical and overall candidate pool before fusion, typically k_lexical=8-12 and top_k=8-10, because the best match may only surface through filenames, titles, or sparse mentions
 
 If retrieval is needed, call the tool and do not answer the user yet.
 If retrieval is not needed, respond briefly with NO_RETRIEVAL.
@@ -101,7 +103,7 @@ class LiteLLMChatClient:
     ) -> tuple[dict[str, Any], dict[str, int]]:
         response = self._chat_completion(
             {
-                "model": self._settings.generation_model,
+                "model": self._settings.generation_model, # TODO: change this model to something smaller/cheaper
                 "messages": [{"role": "system", "content": PLANNER_SYSTEM_PROMPT}] + messages,
                 "tools": [RETRIEVE_TOOL],
                 "tool_choice": "auto",
@@ -232,3 +234,4 @@ def _usage_dict(value: Any) -> dict[str, int]:
         "completion_tokens": int(value.get("completion_tokens", 0) or 0),
         "total_tokens": int(value.get("total_tokens", 0) or 0),
     }
+
