@@ -29,7 +29,7 @@ class _FakeRetriever:
 
 
 class RagGraphLoggingTests(unittest.TestCase):
-    def test_execute_tool_logs_tool_name_and_params(self) -> None:
+    def test_execute_tool_logs_readable_retrieval_round_summary(self) -> None:
         workflow = RagWorkflow(
             llm_client=_FakeLLMClient(),
             retriever=_FakeRetriever([]),
@@ -57,12 +57,12 @@ class RagGraphLoggingTests(unittest.TestCase):
             )
 
         self.assertEqual(len(captured.output), 1)
-        self.assertIn('"tool": "retrieve_chunks"', captured.output[0])
-        self.assertIn('"query": "analyst policy"', captured.output[0])
-        self.assertIn('"doc_type": "pdf"', captured.output[0])
-        self.assertIn('"top_k": 4', captured.output[0])
-        self.assertIn('"k_dense": 2', captured.output[0])
-        self.assertIn('"k_lexical": 5', captured.output[0])
+        self.assertIn("RAG retrieval round:", captured.output[0])
+        self.assertIn("Planner retrieval 1", captured.output[0])
+        self.assertIn("query: analyst policy", captured.output[0])
+        self.assertIn("settings: top_k=4, dense=2, lexical=5", captured.output[0])
+        self.assertIn('filters: {"doc_type": "pdf"}', captured.output[0])
+        self.assertIn("results: 0 chunk(s), 0 document(s)", captured.output[0])
 
     def test_format_context_logs_the_context_seen_by_the_model(self) -> None:
         workflow = RagWorkflow(

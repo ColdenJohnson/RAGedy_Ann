@@ -216,28 +216,25 @@ class RagWorkflow:
         if k_dense <= 0 and k_lexical <= 0:
             k_dense = top_k
 
-        logger.info(
-            "RAG tool call: %s",
-            json.dumps(
-                {
-                    "tool": "retrieve_chunks",
-                    "params": {
-                        "query": query,
-                        "filters": filters,
-                        "top_k": top_k,
-                        "k_dense": k_dense,
-                        "k_lexical": k_lexical,
-                    },
-                },
-                ensure_ascii=False,
-            ),
-        )
         chunks = self._retriever.retrieve_chunks(
             query,
             filters,
             top_k,
             k_dense=k_dense,
             k_lexical=k_lexical,
+        )
+        retrieval_round = int(state.get("retrieval_round_count", 0) or 0) + 1
+        logger.info(
+            "RAG retrieval round:\n%s",
+            _format_retrieval_round_log(
+                retrieval_round=retrieval_round,
+                query=query,
+                filters=filters,
+                top_k=top_k,
+                k_dense=k_dense,
+                k_lexical=k_lexical,
+                chunks=chunks,
+            ),
         )
         return (
             _build_retrieve_tool_result(
@@ -253,7 +250,7 @@ class RagWorkflow:
                     state.get("retrieved_chunks", []),
                     [chunk.model_dump() for chunk in chunks],
                 ),
-                "retrieval_round_count": int(state.get("retrieval_round_count", 0) or 0) + 1,
+                "retrieval_round_count": retrieval_round,
             },
         )
 
@@ -282,26 +279,7 @@ class RagWorkflow:
                 ).model_dump()
             )
 
-            source_url = chunk.source_url or "n/a"
-            metadata_summary = _summarize_metadata_for_prompt(chunk.metadata)
-            score_text = f"{chunk.score:.4f}" if isinstance(chunk.score, float) else "n/a"
-            context_lines = [
-                f"Source [{citation_id}]",
-                f"chunk_id: {chunk.id}",
-                f"document_id: {chunk.document_id}",
-                f"title: {chunk.title}",
-                f"source_url: {source_url}",
-                f"chunk_location: {chunk.chunk_location or 'unknown'}",
-                f"score: {score_text}",
-            ]
-            if metadata_summary:
-                context_lines.append(
-                    f"metadata: {json.dumps(metadata_summary, ensure_ascii=False, sort_keys=True)}"
-                )
-            context_lines.append(f"excerpt: {chunk.text}")
-            context_parts.append(
-                "\n".join(context_lines)
-            )
+            context_parts.append(_format_context_chunk(citation_id, chunk))
 
         formatted_context = "\n\n".join(context_parts)
         logger.info("RAG context returned:\n%s", formatted_context)
@@ -418,30 +396,84 @@ def _build_retrieve_tool_result(
             "unique_document_count": len({chunk.document_id for chunk in chunks}),
             "has_results": bool(chunks),
         },
-        "returned_chunks": [_planner_chunk_summary(chunk) for chunk in chunks],
+        "returned_chunks": [
+            _planner_chunk_summary(index=index, chunk=chunk)
+            for index, chunk in enumerate(chunks, start=1)
+        ],
     }
 
 
-def _planner_chunk_summary(chunk: RetrievedChunk) -> dict[str, Any]:
-    retrieval_signals = {}
-    if isinstance(chunk.metadata, dict) and isinstance(chunk.metadata.get("retrieval"), dict):
-        retrieval_signals = dict(chunk.metadata["retrieval"])
+def _planner_chunk_summary(*, index: int, chunk: RetrievedChunk) -> dict[str, Any]:
     summary: dict[str, Any] = {
+        "rank": index,
         "chunk_id": chunk.id,
-        "document_id": chunk.document_id,
         "title": chunk.title,
-        "source_url": chunk.source_url,
-        "chunk_location": chunk.chunk_location,
-        "score": chunk.score,
-        "snippet": _snippet(chunk.text),
-        "retrieval_signals": retrieval_signals,
+        "snippet": _snippet(chunk.text, limit=160),
     }
-    metadata_summary = _summarize_metadata_for_prompt(chunk.metadata)
-    if metadata_summary:
-        summary["metadata"] = metadata_summary
+    if chunk.chunk_location:
+        summary["chunk_location"] = chunk.chunk_location
     return summary
 
 
+def _format_retrieval_round_log(
+    *,
+    retrieval_round: int,
+    query: str,
+    filters: dict[str, Any],
+    top_k: int,
+    k_dense: int,
+    k_lexical: int,
+    chunks: list[RetrievedChunk],
+) -> str:
+    lines = [
+        f"Planner retrieval {retrieval_round}",
+        f"query: {_snippet(query, limit=200)}",
+        f"settings: top_k={top_k}, dense={k_dense}, lexical={k_lexical}",
+        f"results: {len(chunks)} chunk(s), {len({chunk.document_id for chunk in chunks})} document(s)",
+    ]
+    if filters:
+        lines.append(f"filters: {json.dumps(filters, ensure_ascii=False, sort_keys=True)}")
+    for index, chunk in enumerate(chunks, start=1):
+        lines.extend(["", _format_chunk_preview(index=index, chunk=chunk)])
+    return "\n".join(lines)
+
+
+def _format_context_chunk(citation_id: int, chunk: RetrievedChunk) -> str:
+    title = (chunk.title or "").strip() or chunk.document_id
+    lines = [
+        f"Source [{citation_id}]: {title}",
+        f"chunk_id: {chunk.id}",
+    ]
+
+    location = _context_location(chunk)
+    if location:
+        lines.append(f"location: {location}")
+
+    lines.extend(["", str(chunk.text or "").strip()])
+    return "\n".join(lines)
+
+
+def _format_chunk_preview(*, index: int, chunk: RetrievedChunk) -> str:
+    title = (chunk.title or "").strip() or chunk.document_id
+    lines = [f"Chunk {index}: {title}"]
+    if chunk.chunk_location:
+        lines.append(f"location: {chunk.chunk_location}")
+    lines.append(_snippet(chunk.text, limit=180))
+    return "\n".join(lines)
+
+
+def _context_location(chunk: RetrievedChunk) -> str:
+    if chunk.chunk_location:
+        return chunk.chunk_location
+    metadata = _summarize_metadata_for_prompt(chunk.metadata)
+    page_number = metadata.get("page_number")
+    file_name = metadata.get("file_name")
+    parts: list[str] = []
+    if page_number not in (None, ""):
+        parts.append(f"page {page_number}")
+    if file_name not in (None, ""):
+        parts.append(str(file_name))
+    return " | ".join(parts)
 def _snippet(text: str, *, limit: int = 400) -> str:
     normalized = " ".join(str(text or "").split())
     if len(normalized) <= limit:

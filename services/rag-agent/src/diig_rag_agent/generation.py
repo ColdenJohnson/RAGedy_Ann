@@ -179,13 +179,13 @@ class LiteLLMChatClient:
 
         if tool_calls:
             logger.info(
-                "RAG planner tool calls: %s",
-                json.dumps(tool_calls, ensure_ascii=False, default=str),
+                "RAG planner decision:\n%s",
+                _format_planner_tool_call_log(tool_calls[0]),
             )
         else:
             logger.info(
-                "RAG planner response: %s",
-                normalized_message.get("content") or "",
+                "RAG planner decision:\n%s",
+                _format_planner_response_log(normalized_message.get("content") or ""),
             )
 
         if not tool_calls:
@@ -331,6 +331,37 @@ def _normalize_tool_calls(tool_calls: list[Any]) -> list[dict[str, Any]]:
     return normalized_calls
 
 
+def _format_planner_tool_call_log(tool_call: dict[str, Any]) -> str:
+    function = tool_call.get("function") if isinstance(tool_call, dict) else {}
+    name = str(function.get("name") or "unknown_tool").strip() or "unknown_tool"
+    arguments = _parse_json_object(function.get("arguments"))
+
+    query = _single_line(arguments.get("query"))
+    filters = arguments.get("filters") if isinstance(arguments.get("filters"), dict) else {}
+    settings: list[str] = []
+    for label, key in (("top_k", "top_k"), ("dense", "k_dense"), ("lexical", "k_lexical")):
+        value = arguments.get(key)
+        if value in (None, ""):
+            continue
+        settings.append(f"{label}={value}")
+
+    lines = [f"Planner decision: {name}"]
+    if query:
+        lines.append(f"query: {query}")
+    if settings:
+        lines.append(f"settings: {', '.join(settings)}")
+    if filters:
+        lines.append(f"filters: {json.dumps(filters, ensure_ascii=False, sort_keys=True)}")
+    return "\n".join(lines)
+
+
+def _format_planner_response_log(content: str) -> str:
+    normalized = _single_line(content, limit=200)
+    if not normalized:
+        normalized = "(empty)"
+    return f"Planner decision: {normalized}"
+
+
 def _parse_json_object(value: Any) -> dict[str, Any]:
     if isinstance(value, dict):
         return value
@@ -351,3 +382,10 @@ def _usage_dict(value: Any) -> dict[str, int]:
         "completion_tokens": int(value.get("completion_tokens", 0) or 0),
         "total_tokens": int(value.get("total_tokens", 0) or 0),
     }
+
+
+def _single_line(value: Any, *, limit: int = 160) -> str:
+    normalized = " ".join(str(value or "").split())
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[: limit - 3].rstrip() + "..."
