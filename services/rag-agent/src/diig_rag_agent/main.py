@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 import time
 import uuid
@@ -123,7 +124,7 @@ def _build_completion_payload(
         "usage": usage,
     }
 
-# TODO: currently a) does not do streaming and b) does not show tool calls
+# TODO: streaming is still synthetic; tool calls are only shown after workflow completion
 def _build_streaming_response(
     *,
     request_model: str,
@@ -185,6 +186,41 @@ def _build_streaming_response(
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+def _prepend_tool_calls_to_answer(answer_text: str, tool_trace: list[dict[str, Any]]) -> str:
+    tool_call_blocks = _build_openwebui_tool_call_blocks(tool_trace)
+    if not tool_call_blocks:
+        return answer_text
+    if not answer_text:
+        return tool_call_blocks
+    return f"{tool_call_blocks}\n\n{answer_text}"
+
+
+def _build_openwebui_tool_call_blocks(tool_trace: list[dict[str, Any]]) -> str:
+    blocks: list[str] = []
+    for index, raw_event in enumerate(tool_trace, start=1):
+        if not isinstance(raw_event, dict):
+            continue
+        call_id = str(raw_event.get("call_id") or f"tool_call_{index}")
+        name = str(raw_event.get("name") or "tool")
+        arguments = raw_event.get("arguments")
+        result = raw_event.get("result")
+        blocks.append(
+            (
+                f'<details type="tool_calls" done="true" id="{_escape_html_attribute(call_id)}" '
+                f'name="{_escape_html_attribute(name)}" '
+                f'arguments="{_escape_html_attribute(json.dumps(arguments or {}, ensure_ascii=False, default=str))}" '
+                f'result="{_escape_html_attribute(json.dumps(result or "", ensure_ascii=False, default=str))}">\n'
+                "<summary>Tool Executed</summary>\n"
+                "</details>"
+            )
+        )
+    return "\n".join(blocks)
+
+
+def _escape_html_attribute(value: str) -> str:
+    return html.escape(value, quote=True)
 
 
 def _build_openwebui_sources(citation_sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -267,6 +303,7 @@ async def lifespan(app: FastAPI):
     app.state.workflow = RagWorkflow(
         llm_client=LiteLLMChatClient(settings),
         retriever=retriever,
+        max_tool_rounds=settings.planner_max_tool_rounds,
     )
     yield
 
@@ -333,9 +370,13 @@ def chat_completions(request: ChatCompletionRequest):
     except Exception as exc:  # pragma: no cover - surfaced as API error
         raise HTTPException(status_code=502, detail=f"RAG agent execution failed: {exc}") from exc
 
-    answer_text = str(state.get("answer_text") or "").strip()
-    if not answer_text:
+    raw_answer_text = str(state.get("answer_text") or "").strip()
+    if not raw_answer_text:
         raise HTTPException(status_code=502, detail="RAG agent produced an empty answer.")
+    answer_text = _prepend_tool_calls_to_answer(
+        raw_answer_text,
+        state.get("tool_trace", []),
+    )
     sources = _build_openwebui_sources(state.get("citation_sources", []))
 
     usage = _sum_usage(

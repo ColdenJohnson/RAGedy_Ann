@@ -3,12 +3,12 @@ from __future__ import annotations
 import unittest
 
 from diig_rag_agent.graph import RagWorkflow, _remap_citations_to_used_chunks
-from diig_rag_agent.main import _build_openwebui_sources
+from diig_rag_agent.main import _build_openwebui_sources, _prepend_tool_calls_to_answer
 from diig_rag_agent.schemas import RetrievedChunk
 
 
 class _FakeLLMClient:
-    def plan_retrieval(self, **kwargs):  # pragma: no cover - not used in these tests
+    def plan_tool_step(self, **kwargs):  # pragma: no cover - not used in these tests
         raise NotImplementedError
 
     def generate_answer(self, **kwargs):  # pragma: no cover - not used in these tests
@@ -150,6 +150,26 @@ class RagCitationTests(unittest.TestCase):
         self.assertEqual(1, len(sources))
         self.assertEqual("chunk-3", sources[0]["chunk_id"])
         self.assertEqual(1, sources[0]["citation_id"])
+
+    def test_prepend_tool_calls_to_answer_uses_openwebui_details_blocks(self) -> None:
+        content = _prepend_tool_calls_to_answer(
+            "Final answer [1].",
+            [
+                {
+                    "call_id": "call-1",
+                    "name": "retrieve_chunks",
+                    "arguments": {"query": "analyst policy", "top_k": 4},
+                    "result": {
+                        "tool": "retrieve_chunks",
+                        "signals": {"returned_chunk_count": 2},
+                    },
+                }
+            ],
+        )
+
+        self.assertIn('<details type="tool_calls" done="true"', content)
+        self.assertIn('name="retrieve_chunks"', content)
+        self.assertIn("Final answer [1].", content)
 
 
 if __name__ == "__main__":

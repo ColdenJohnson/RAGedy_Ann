@@ -59,11 +59,18 @@ RETRIEVE_TOOL = {
     },
 }
 
+PLANNER_TOOLS = [RETRIEVE_TOOL]
+
 PLANNER_SYSTEM_PROMPT = """You are the retrieval planner for a DIIG RAG agent.
 
-You have exactly one tool: retrieve_chunks(query, filters, top_k, k_dense, k_lexical).
+You currently have exactly one tool: retrieve_chunks(query, filters, top_k, k_dense, k_lexical).
 
 Use the tool for factual questions that depend on source documents, policies, procedures, product information, or any repository knowledge. You may skip retrieval only for pure greetings, acknowledgements, or simple meta conversation that does not require external knowledge.
+
+You may call tools multiple times. After each tool call, you will receive the tool result and should decide whether:
+- enough context has been gathered
+- another tool call with a refined or rephrased query would help
+- different retrieval settings are needed
 
 When you call the tool:
 - preserve names, acronyms, and product terms
@@ -76,8 +83,9 @@ When you call the tool:
 - for queries about a specific person plus multiple attributes or subquestions, preserve all high-signal terms in the retrieval query and do not compress away constraints like hobbies, roles, or document types
 - for exact-name or entity-centric queries, use a wider lexical and overall candidate pool before fusion, typically k_lexical=8-12 and top_k=8-10, because the best match may only surface through filenames, titles, or sparse mentions
 
-If retrieval is needed, call the tool and do not answer the user yet.
-If retrieval is not needed, respond briefly with NO_RETRIEVAL.
+If tool use is still needed, call the tool and do not answer the user yet.
+If enough context has been gathered, do not call a tool and respond briefly with ENOUGH_CONTEXT.
+If retrieval is not needed, do not call a tool and respond briefly with NO_RETRIEVAL.
 """
 
 
@@ -101,27 +109,10 @@ class LiteLLMChatClient:
         default_top_k: int,
         latest_user_query: str,
     ) -> tuple[dict[str, Any], dict[str, int]]:
-        response = self._chat_completion(
-            {
-                "model": self._settings.generation_model, # TODO: change this model to something smaller/cheaper
-                "messages": [{"role": "system", "content": PLANNER_SYSTEM_PROMPT}] + messages,
-                "tools": [RETRIEVE_TOOL],
-                "tool_choice": "auto",
-                "parallel_tool_calls": False,
-                "temperature": self._settings.planner_temperature,
-            }
-        )
-        message = response["choices"][0]["message"]
-        tool_calls = message.get("tool_calls") or []
-        usage = _usage_dict(response.get("usage"))
+        action, usage, _ = self.plan_tool_step(messages=messages, planner_messages=[])
+        pending_tool_call = action.get("pending_tool_call") or {}
 
-        if tool_calls:
-            logger.info(
-                "RAG planner tool calls: %s",
-                json.dumps(tool_calls, ensure_ascii=False, default=str),
-            )
-
-        if not tool_calls:
+        if not action.get("should_continue") or pending_tool_call.get("name") != "retrieve_chunks":
             return (
                 {
                     "should_retrieve": False,
@@ -134,10 +125,8 @@ class LiteLLMChatClient:
                 usage,
             )
 
-        raw_arguments = tool_calls[0]["function"].get("arguments") or "{}"
-        try:
-            arguments = json.loads(raw_arguments)
-        except json.JSONDecodeError:
+        arguments = pending_tool_call.get("arguments")
+        if not isinstance(arguments, dict):
             arguments = {}
 
         query = str(arguments.get("query") or latest_user_query).strip()
@@ -161,6 +150,66 @@ class LiteLLMChatClient:
                 "k_lexical": k_lexical,
             },
             usage,
+        )
+
+    def plan_tool_step(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        planner_messages: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], dict[str, int], dict[str, Any]]:
+        response = self._chat_completion(
+            {
+                "model": self._settings.generation_model,  # TODO: change this model to something smaller/cheaper
+                "messages": (
+                    [{"role": "system", "content": PLANNER_SYSTEM_PROMPT}]
+                    + list(messages)
+                    + list(planner_messages)
+                ),
+                "tools": PLANNER_TOOLS,
+                "tool_choice": "auto",
+                "parallel_tool_calls": False,
+                "temperature": self._settings.planner_temperature,
+            }
+        )
+        message = response["choices"][0].get("message") or {}
+        usage = _usage_dict(response.get("usage"))
+        normalized_message = _normalize_planner_message(message)
+        tool_calls = normalized_message.get("tool_calls") or []
+
+        if tool_calls:
+            logger.info(
+                "RAG planner tool calls: %s",
+                json.dumps(tool_calls, ensure_ascii=False, default=str),
+            )
+        else:
+            logger.info(
+                "RAG planner response: %s",
+                normalized_message.get("content") or "",
+            )
+
+        if not tool_calls:
+            return (
+                {
+                    "should_continue": False,
+                    "pending_tool_call": None,
+                },
+                usage,
+                normalized_message,
+            )
+
+        first_tool_call = tool_calls[0]
+        return (
+            {
+                "should_continue": True,
+                "pending_tool_call": {
+                    "id": first_tool_call["id"],
+                    "name": first_tool_call["function"]["name"],
+                    "arguments": _parse_json_object(first_tool_call["function"]["arguments"]),
+                },
+            },
+            usage,
+            normalized_message,
         )
 
     def generate_answer(
@@ -226,6 +275,74 @@ def _clamp_candidate_top_k(value: Any, *, default: int) -> int:
     return max(0, min(parsed, 12))
 
 
+def _normalize_planner_message(message: dict[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {
+        "role": "assistant",
+        "content": _normalize_message_content(message.get("content")),
+    }
+    tool_calls = _normalize_tool_calls(message.get("tool_calls") or [])
+    if tool_calls:
+        normalized["tool_calls"] = tool_calls
+    return normalized
+
+
+def _normalize_message_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(part for part in parts if part)
+    return str(content)
+
+
+def _normalize_tool_calls(tool_calls: list[Any]) -> list[dict[str, Any]]:
+    normalized_calls: list[dict[str, Any]] = []
+    for index, tool_call in enumerate(tool_calls, start=1):
+        if not isinstance(tool_call, dict):
+            continue
+        function = tool_call.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+        arguments = function.get("arguments")
+        if isinstance(arguments, str):
+            serialized_arguments = arguments
+        else:
+            serialized_arguments = json.dumps(arguments or {}, ensure_ascii=False, default=str)
+        normalized_calls.append(
+            {
+                "id": str(tool_call.get("id") or f"tool_call_{index}"),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": serialized_arguments,
+                },
+            }
+        )
+    return normalized_calls
+
+
+def _parse_json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return {}
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _usage_dict(value: Any) -> dict[str, int]:
     if not isinstance(value, dict):
         return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -234,4 +351,3 @@ def _usage_dict(value: Any) -> dict[str, int]:
         "completion_tokens": int(value.get("completion_tokens", 0) or 0),
         "total_tokens": int(value.get("total_tokens", 0) or 0),
     }
-

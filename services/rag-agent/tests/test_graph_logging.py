@@ -7,7 +7,7 @@ from diig_rag_agent.schemas import RetrievedChunk
 
 
 class _FakeLLMClient:
-    def plan_retrieval(self, **kwargs):  # pragma: no cover - not used in these tests
+    def plan_tool_step(self, **kwargs):  # pragma: no cover - not used in these tests
         raise NotImplementedError
 
     def generate_answer(self, **kwargs):  # pragma: no cover - not used in these tests
@@ -29,23 +29,29 @@ class _FakeRetriever:
 
 
 class RagGraphLoggingTests(unittest.TestCase):
-    def test_retrieve_chunks_logs_tool_name_and_params(self) -> None:
+    def test_execute_tool_logs_tool_name_and_params(self) -> None:
         workflow = RagWorkflow(
             llm_client=_FakeLLMClient(),
             retriever=_FakeRetriever([]),
         )
 
         with self.assertLogs("uvicorn.error", level="INFO") as captured:
-            workflow._retrieve_chunks(
+            workflow._execute_tool(
                 {
                     "user_query": "what is the analyst policy?",
+                    "requested_filters": {},
                     "requested_top_k": 6,
-                    "retrieval_plan": {
-                        "query": "analyst policy",
-                        "filters": {"doc_type": "pdf"},
-                        "top_k": 4,
-                        "k_dense": 2,
-                        "k_lexical": 5,
+                    "planner_messages": [],
+                    "pending_tool_call": {
+                        "id": "call-1",
+                        "name": "retrieve_chunks",
+                        "arguments": {
+                            "query": "analyst policy",
+                            "filters": {"doc_type": "pdf"},
+                            "top_k": 4,
+                            "k_dense": 2,
+                            "k_lexical": 5,
+                        },
                     },
                 }
             )

@@ -46,6 +46,7 @@ class Settings(BaseModel):
 
     request_timeout_seconds: float = 120.0
     planner_temperature: float = 0.0
+    planner_max_tool_rounds: int = 4
     answer_temperature: float = 0.2
 
     @field_validator(
@@ -71,6 +72,13 @@ class Settings(BaseModel):
         chunk_size = info.data.get("chunk_size")
         if chunk_size is not None and value >= chunk_size:
             raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return value
+
+    @field_validator("planner_max_tool_rounds")
+    @classmethod
+    def _validate_planner_max_tool_rounds(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("planner_max_tool_rounds must be at least 1")
         return value
 
 
@@ -99,5 +107,6 @@ def get_settings() -> Settings:
         embed_batch_size=_env_int("COHERE_EMBED_BATCH_SIZE", 32),
         request_timeout_seconds=_env_float("RAG_REQUEST_TIMEOUT_SECONDS", 120.0),
         planner_temperature=_env_float("RAG_PLANNER_TEMPERATURE", 0.0),
+        planner_max_tool_rounds=_env_int("RAG_PLANNER_MAX_TOOL_ROUNDS", 4),
         answer_temperature=_env_float("RAG_ANSWER_TEMPERATURE", 0.2),
     )

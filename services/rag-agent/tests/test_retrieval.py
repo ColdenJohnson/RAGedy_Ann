@@ -90,6 +90,7 @@ class RetrievalPlannerTests(unittest.TestCase):
                         "tool_calls": [
                             {
                                 "function": {
+                                    "name": "retrieve_chunks",
                                     "arguments": (
                                         '{"query":"Jane Doe resume","top_k":4,"k_dense":2,"k_lexical":6}'
                                     )
@@ -129,6 +130,7 @@ class RetrievalPlannerTests(unittest.TestCase):
                         "tool_calls": [
                             {
                                 "function": {
+                                    "name": "retrieve_chunks",
                                     "arguments": (
                                         '{"query":"specific keyword","top_k":5,"k_dense":0,"k_lexical":0}'
                                     )
