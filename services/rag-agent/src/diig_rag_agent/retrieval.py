@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass
 from typing import Any, Protocol, Sequence
@@ -9,6 +10,8 @@ from qdrant_client import QdrantClient, models
 
 from .schemas import RetrievedChunk
 from .settings import Settings
+
+logger = logging.getLogger("uvicorn.error")
 
 DENSE_VECTOR_NAME = "dense"
 LEXICAL_VECTOR_NAME = "lexical"
@@ -258,6 +261,17 @@ class ReciprocalRankFusionStrategy:
     ) -> list[RetrievedChunk]:
         # TODO: Consider swapping this rank-based fusion step for an LLM reranker
         # once the hybrid candidate generation path is stable in production.
+        logger.info(
+            "RAG fusion input: %s",
+            _json_dump(
+                {
+                    "fusion_strategy": "rrf",
+                    "top_k": top_k,
+                    "dense_candidates": _chunk_log_rows(dense_chunks),
+                    "lexical_candidates": _chunk_log_rows(lexical_chunks),
+                }
+            ),
+        )
         fused: dict[str, dict[str, Any]] = {}
 
         self._accumulate(fused, dense_chunks, source_name="dense")
@@ -296,6 +310,29 @@ class ReciprocalRankFusionStrategy:
                 )
             )
 
+        logger.info(
+            "RAG fusion output: %s",
+            _json_dump(
+                {
+                    "fusion_strategy": "rrf",
+                    "top_k": top_k,
+                    "ranked_candidates": [
+                        {
+                            "chunk_id": item["chunk"].id,
+                            "document_id": item["chunk"].document_id,
+                            "title": item["chunk"].title,
+                            "fusion_score": item["fusion_score"],
+                            "dense_rank": item["dense_rank"],
+                            "dense_score": item["dense_score"],
+                            "lexical_rank": item["lexical_rank"],
+                            "lexical_score": item["lexical_score"],
+                            "matched_retrievers": item["matched_retrievers"],
+                        }
+                        for item in ranked[:top_k]
+                    ],
+                }
+            ),
+        )
         return results
 
     def _accumulate(
@@ -359,6 +396,18 @@ class Retriever:
             k_dense=k_dense,
             k_lexical=k_lexical,
         )
+        logger.info(
+            "RAG retrieval request: %s",
+            _json_dump(
+                {
+                    "query": request.query,
+                    "filters": request.filters,
+                    "top_k": request.top_k,
+                    "k_dense": request.k_dense,
+                    "k_lexical": request.k_lexical,
+                }
+            ),
+        )
         dense_chunks = (
             self.store.search_dense(
                 query_vector=request.query_vector,
@@ -378,6 +427,14 @@ class Retriever:
             if request.k_lexical > 0
             else []
         )
+        logger.info(
+            "RAG dense candidates: %s",
+            _json_dump(_chunk_log_rows(dense_chunks)),
+        )
+        logger.info(
+            "RAG lexical candidates: %s",
+            _json_dump(_chunk_log_rows(lexical_chunks)),
+        )
 
         if dense_chunks and lexical_chunks:
             return self._fusion_strategy.fuse(
@@ -386,7 +443,25 @@ class Retriever:
                 top_k=request.top_k,
             )
         if dense_chunks:
+            logger.info(
+                "RAG retrieval output: %s",
+                _json_dump(
+                    {
+                        "mode": "dense_only",
+                        "returned_chunks": _chunk_log_rows(dense_chunks[: request.top_k]),
+                    }
+                ),
+            )
             return dense_chunks[: request.top_k]
+        logger.info(
+            "RAG retrieval output: %s",
+            _json_dump(
+                {
+                    "mode": "lexical_only",
+                    "returned_chunks": _chunk_log_rows(lexical_chunks[: request.top_k]),
+                }
+            ),
+        )
         return lexical_chunks[: request.top_k]
 
     def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
@@ -446,3 +521,22 @@ def _clamp_candidate_top_k(value: Any, *, default: int) -> int:
     except (TypeError, ValueError):
         return max(0, min(int(default), 12))
     return max(0, min(parsed, 12))
+
+
+def _chunk_log_rows(chunks: Sequence[RetrievedChunk]) -> list[dict[str, Any]]:
+    return [
+        {
+            "chunk_id": chunk.id,
+            "document_id": chunk.document_id,
+            "title": chunk.title,
+            "score": chunk.score,
+            "chunk_location": chunk.chunk_location,
+        }
+        for chunk in chunks
+    ]
+
+
+def _json_dump(value: Any) -> str:
+    import json
+
+    return json.dumps(value, ensure_ascii=False, default=str)

@@ -174,8 +174,11 @@ TO RUN INGESTION:
 
 docker compose -f pipelines/document-ingestion/compose.yaml build ingest
 docker compose -f pipelines/document-ingestion/compose.yaml run --rm ingest
+Note: optional --recreate flag can be passed in
+
+docker compose up -d --build rag-agent
+docker compose logs -f rag-agent
+
 
 docker compose --profile stock up -d
-
-docker compose logs -f rag-agent
 
