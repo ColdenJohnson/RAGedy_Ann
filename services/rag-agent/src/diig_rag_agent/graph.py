@@ -103,6 +103,10 @@ class RagWorkflow:
         query = str(plan.get("query") or state["user_query"])
         filters = plan.get("filters") if isinstance(plan.get("filters"), dict) else {}
         top_k = int(plan.get("top_k") or state["requested_top_k"])
+        k_dense = _candidate_top_k(plan.get("k_dense"), default=top_k)
+        k_lexical = _candidate_top_k(plan.get("k_lexical"), default=top_k)
+        if k_dense <= 0 and k_lexical <= 0:
+            k_dense = top_k
         logger.info(
             "RAG tool call: %s",
             json.dumps(
@@ -112,6 +116,8 @@ class RagWorkflow:
                         "query": query,
                         "filters": filters,
                         "top_k": top_k,
+                        "k_dense": k_dense,
+                        "k_lexical": k_lexical,
                     },
                 },
                 ensure_ascii=False,
@@ -121,6 +127,8 @@ class RagWorkflow:
             query,
             filters,
             top_k,
+            k_dense=k_dense,
+            k_lexical=k_lexical,
         )
         return {"retrieved_chunks": [chunk.model_dump() for chunk in chunks]}
 
@@ -217,6 +225,14 @@ def _summarize_metadata_for_prompt(metadata: dict[str, Any]) -> dict[str, Any]:
 
 
 _CITATION_PATTERN = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+def _candidate_top_k(value: Any, *, default: int) -> int:
+    try:
+        parsed = int(default if value is None else value)
+    except (TypeError, ValueError):
+        return max(0, min(int(default), 12))
+    return max(0, min(parsed, 12))
 
 
 def _remap_citations_to_used_chunks(

@@ -18,7 +18,13 @@ class _FakeRetriever:
     def __init__(self, chunks: list[RetrievedChunk]) -> None:
         self._chunks = chunks
 
-    def retrieve_chunks(self, query: str, filters: dict[str, object], top_k: int) -> list[RetrievedChunk]:
+    def retrieve_chunks(
+        self,
+        query: str,
+        filters: dict[str, object],
+        top_k: int,
+        **kwargs: object,
+    ) -> list[RetrievedChunk]:
         return list(self._chunks)
 
 
@@ -38,6 +44,8 @@ class RagGraphLoggingTests(unittest.TestCase):
                         "query": "analyst policy",
                         "filters": {"doc_type": "pdf"},
                         "top_k": 4,
+                        "k_dense": 2,
+                        "k_lexical": 5,
                     },
                 }
             )
@@ -47,6 +55,8 @@ class RagGraphLoggingTests(unittest.TestCase):
         self.assertIn('"query": "analyst policy"', captured.output[0])
         self.assertIn('"doc_type": "pdf"', captured.output[0])
         self.assertIn('"top_k": 4', captured.output[0])
+        self.assertIn('"k_dense": 2', captured.output[0])
+        self.assertIn('"k_lexical": 5', captured.output[0])
 
     def test_format_context_logs_the_context_seen_by_the_model(self) -> None:
         workflow = RagWorkflow(

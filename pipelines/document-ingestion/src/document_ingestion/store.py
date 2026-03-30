@@ -8,6 +8,28 @@ from qdrant_client import QdrantClient, models
 
 from .settings import Settings
 
+DENSE_VECTOR_NAME = "dense"
+LEXICAL_VECTOR_NAME = "lexical"
+LEXICAL_MODEL_NAME = "Qdrant/bm25"
+LEXICAL_MODEL_OPTIONS = {
+    "language": "none",
+    "tokenizer": "multilingual",
+    "ascii_folding": True,
+}
+
+
+def _lexical_document(text: str) -> models.Document:
+    return models.Document(
+        text=text,
+        model=LEXICAL_MODEL_NAME,
+        options=dict(LEXICAL_MODEL_OPTIONS),
+    )
+
+
+def _lexical_index_text(*, title: str | None, text: str) -> str:
+    parts = [part.strip() for part in (title or "", text) if part and str(part).strip()]
+    return "\n\n".join(parts)
+
 
 class CohereEmbedder:
     def __init__(self, settings: Settings) -> None:
@@ -38,6 +60,7 @@ class QdrantChunkStore:
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key,
             timeout=int(settings.request_timeout_seconds),
+            cloud_inference=True,
         )
 
     def ensure_collection(self, *, recreate: bool = False) -> None:
@@ -49,10 +72,17 @@ class QdrantChunkStore:
         if not exists:
             self._client.create_collection(
                 collection_name=self._settings.qdrant_collection_name,
-                vectors_config=models.VectorParams(
-                    size=self._settings.qdrant_vector_size,
-                    distance=models.Distance.COSINE,
-                ),
+                vectors_config={
+                    DENSE_VECTOR_NAME: models.VectorParams(
+                        size=self._settings.qdrant_vector_size,
+                        distance=models.Distance.COSINE,
+                    )
+                },
+                sparse_vectors_config={
+                    LEXICAL_VECTOR_NAME: models.SparseVectorParams(
+                        modifier=models.Modifier.IDF,
+                    )
+                },
             )
         self._ensure_payload_indexes()
 
@@ -111,7 +141,18 @@ def make_point(
     payload: dict[str, Any],
 ) -> models.PointStruct:
     point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{document_id}:{chunk_index}"))
-    return models.PointStruct(id=point_id, vector=list(vector), payload=payload)
+    lexical_text = _lexical_index_text(
+        title=str(payload.get("title") or "").strip() or None,
+        text=str(payload.get("text") or ""),
+    )
+    return models.PointStruct(
+        id=point_id,
+        vector={
+            DENSE_VECTOR_NAME: list(vector),
+            LEXICAL_VECTOR_NAME: _lexical_document(lexical_text),
+        },
+        payload=payload,
+    )
 
 
 def _batched(values: Sequence[str], size: int) -> Iterable[Sequence[str]]:

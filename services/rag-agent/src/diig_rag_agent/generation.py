@@ -33,8 +33,22 @@ RETRIEVE_TOOL = {
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "How many chunks to retrieve.",
+                    "description": "How many final chunks to return after fusion.",
                     "minimum": 1,
+                    "maximum": 12,
+                    "default": 6,
+                },
+                "k_dense": {
+                    "type": "integer",
+                    "description": "How many dense semantic candidates to retrieve before fusion.",
+                    "minimum": 0,
+                    "maximum": 12,
+                    "default": 6,
+                },
+                "k_lexical": {
+                    "type": "integer",
+                    "description": "How many lexical keyword candidates to retrieve before fusion.",
+                    "minimum": 0,
                     "maximum": 12,
                     "default": 6,
                 },
@@ -47,7 +61,7 @@ RETRIEVE_TOOL = {
 
 PLANNER_SYSTEM_PROMPT = """You are the retrieval planner for a DIIG RAG agent.
 
-You have exactly one tool: retrieve_chunks(query, filters, top_k).
+You have exactly one tool: retrieve_chunks(query, filters, top_k, k_dense, k_lexical).
 
 Use the tool for factual questions that depend on source documents, policies, procedures, product information, or any repository knowledge. You may skip retrieval only for pure greetings, acknowledgements, or simple meta conversation that does not require external knowledge.
 
@@ -55,6 +69,10 @@ When you call the tool:
 - preserve names, acronyms, and product terms
 - keep filters empty unless the caller already supplied them or the user explicitly requested filtering
 - choose a reasonable top_k between 3 and 8
+- choose k_dense and k_lexical query-adaptively
+- increase k_lexical when exact names, IDs, acronyms, quoted phrases, or specific keywords matter
+- increase k_dense when the query is broader, conceptual, or paraphrased
+- keep at least one of k_dense or k_lexical above 0
 
 If retrieval is needed, call the tool and do not answer the user yet.
 If retrieval is not needed, respond briefly with NO_RETRIEVAL.
@@ -108,6 +126,8 @@ class LiteLLMChatClient:
                     "query": latest_user_query,
                     "filters": default_filters,
                     "top_k": default_top_k,
+                    "k_dense": default_top_k,
+                    "k_lexical": default_top_k,
                 },
                 usage,
             )
@@ -122,6 +142,12 @@ class LiteLLMChatClient:
         filters = arguments.get("filters") if isinstance(arguments.get("filters"), dict) else {}
         filters = filters or default_filters
         top_k = _clamp_top_k(arguments.get("top_k") or default_top_k)
+        k_dense = _clamp_candidate_top_k(arguments.get("k_dense"), default=top_k)
+        k_lexical = _clamp_candidate_top_k(arguments.get("k_lexical"), default=top_k)
+        # TODO: Add explicit retrieval modes such as balanced, lexical_priority,
+        # and semantic_priority once the simple count-based planner controls settle.
+        if k_dense <= 0 and k_lexical <= 0:
+            k_dense = top_k
 
         return (
             {
@@ -129,6 +155,8 @@ class LiteLLMChatClient:
                 "query": query,
                 "filters": filters,
                 "top_k": top_k,
+                "k_dense": k_dense,
+                "k_lexical": k_lexical,
             },
             usage,
         )
@@ -186,6 +214,14 @@ def _clamp_top_k(value: Any) -> int:
     except (TypeError, ValueError):
         return 6
     return max(1, min(parsed, 12))
+
+
+def _clamp_candidate_top_k(value: Any, *, default: int) -> int:
+    try:
+        parsed = int(default if value is None else value)
+    except (TypeError, ValueError):
+        return max(0, min(int(default), 12))
+    return max(0, min(parsed, 12))
 
 
 def _usage_dict(value: Any) -> dict[str, int]:

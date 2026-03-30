@@ -49,3 +49,5 @@ class RetrievalPlan(BaseModel):
     query: str
     filters: dict[str, Any] = Field(default_factory=dict)
     top_k: int = 6
+    k_dense: int = 6
+    k_lexical: int = 6

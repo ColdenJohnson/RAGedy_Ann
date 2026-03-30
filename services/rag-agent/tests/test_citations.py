@@ -17,7 +17,7 @@ class _FakeLLMClient:
 
 class _FakeRetriever:
     def retrieve_chunks(
-        self, query: str, filters: dict[str, object], top_k: int
+        self, query: str, filters: dict[str, object], top_k: int, **kwargs: object
     ) -> list[RetrievedChunk]:  # pragma: no cover - not used in these tests
         raise NotImplementedError
 
