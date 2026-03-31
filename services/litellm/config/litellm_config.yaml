@@ -6,6 +6,14 @@ model_list:
     litellm_params:
       model: openrouter/openai/gpt-4o-mini # breakdown: first part (openrouter) tells litellm which provider to use, second part is actually sent to that provider
       api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: claude-haiku-4-5-20251001
+    litellm_params:
+      model: anthropic/claude-haiku-4-5-20251001
+      api_key: os.environ/ANTHROPIC_API_KEY
+  - model_name: claude-sonnet-4-5-20250929
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5-20250929
+      api_key: os.environ/ANTHROPIC_API_KEY
   - model_name: diig-rag-agent
     litellm_params:
       model: openai/diig-rag-agent

@@ -36,6 +36,7 @@ Required LiteLLM values:
 
 - `LITELLM_MASTER_KEY`
 - `LITELLM_SALT_KEY`
+- `ANTHROPIC_API_KEY`
 - `OPENROUTER_API_KEY`
 
 Required RAG values:
@@ -70,7 +71,8 @@ The `rag-agent` service is stateless and separated into:
 - LangGraph workflow orchestration
 - Qdrant retrieval
 - Cohere embeddings
-- internal answer generation via LiteLLM model alias `litellm-or-gpt-4o-mini`
+- internal retrieval planning via Claude Haiku through LiteLLM alias `claude-haiku-4-5-20251001`
+- internal answer generation via Claude Sonnet through LiteLLM alias `claude-sonnet-4-5-20250929`
 
 ## Ingest DOCX, PDF, and PPTX documents with Unstructured
 
@@ -182,4 +184,3 @@ docker compose logs -f rag-agent
 
 
 docker compose --profile stock up -d
-

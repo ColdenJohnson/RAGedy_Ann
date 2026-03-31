@@ -28,7 +28,8 @@ class Settings(BaseModel):
 
     internal_litellm_api_base: str = "http://litellm:4000/v1"
     internal_litellm_api_key: str
-    generation_model: str = "litellm-or-gpt-4o-mini"
+    planner_model: str = "claude-haiku-4-5-20251001"
+    answer_model: str = "claude-sonnet-4-5-20250929"
 
     qdrant_url: str
     qdrant_api_key: str
@@ -61,7 +62,7 @@ class Settings(BaseModel):
             raise ValueError("must be set")
         return str(value).strip()
 
-    @field_validator("qdrant_collection_name", "generation_model", "cohere_embed_model")
+    @field_validator("qdrant_collection_name", "planner_model", "answer_model", "cohere_embed_model")
     @classmethod
     def _strip_values(cls, value: str) -> str:
         return value.strip()
@@ -89,7 +90,14 @@ def get_settings() -> Settings:
         service_model_name=os.getenv("RAG_AGENT_MODEL_NAME", "diig-rag-agent"),
         internal_litellm_api_base=os.getenv("LITELLM_INTERNAL_API_BASE", "http://litellm:4000/v1"),
         internal_litellm_api_key=os.getenv("LITELLM_MASTER_KEY") or os.getenv("OPENAI_API_KEY") or "",
-        generation_model=os.getenv("RAG_GENERATION_MODEL", "litellm-or-gpt-4o-mini"),
+        planner_model=os.getenv(
+            "RAG_PLANNER_MODEL",
+            os.getenv("RAG_GENERATION_MODEL", "claude-haiku-4-5-20251001"),
+        ),
+        answer_model=os.getenv(
+            "RAG_ANSWER_MODEL",
+            os.getenv("RAG_GENERATION_MODEL", "claude-sonnet-4-5-20250929"),
+        ),
         qdrant_url=os.getenv("QDRANT_URL", ""),
         qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
         qdrant_collection_name=os.getenv("QDRANT_COLLECTION_NAME", "qdrant_collection_diig_rag"),

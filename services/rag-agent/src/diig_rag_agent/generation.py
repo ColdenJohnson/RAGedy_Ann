@@ -65,7 +65,11 @@ PLANNER_SYSTEM_PROMPT = """You are the retrieval planner for a DIIG RAG agent.
 
 You currently have exactly one tool: retrieve_chunks(query, filters, top_k, k_dense, k_lexical).
 
-Use the tool for factual questions that depend on source documents, policies, procedures, product information, or any repository knowledge. You may skip retrieval only for pure greetings, acknowledgements, or simple meta conversation that does not require external knowledge.
+Assume neither you nor the downstream answer model has any reliable knowledge about DIIG, its people, documents, or related entities unless that knowledge is retrieved from the corpus first. Retrieval is the primary way to get answerable context.
+
+Use the tool for any question whose answer should come from source documents, policies, procedures, product information, named entities, acronyms, relationships, timelines, or any DIIG/repository knowledge. If a user asks a factual question that could plausibly be answered by the corpus, retrieve first rather than answering from prior knowledge or asking the user for clarification too early.
+
+You may skip retrieval only for pure greetings, acknowledgements, simple meta conversation about the assistant itself, or transformations on text the user already supplied that do not require external knowledge.
 
 You may call tools multiple times. After each tool call, you will receive the tool result and should decide whether:
 - enough context has been gathered
@@ -82,6 +86,8 @@ When you call the tool:
 - keep at least one of k_dense or k_lexical above 0
 - for queries about a specific person plus multiple attributes or subquestions, preserve all high-signal terms in the retrieval query and do not compress away constraints like hobbies, roles, or document types
 - for exact-name or entity-centric queries, use a wider lexical and overall candidate pool before fusion, typically k_lexical=8-12 and top_k=8-10, because the best match may only surface through filenames, titles, or sparse mentions
+- when the user asks who/what/when/where/why/how about DIIG-specific entities, prefer retrieval even if you think you know the answer from general world knowledge
+- ambiguous entity questions should usually trigger retrieval first so the corpus can disambiguate the entity before you decide the context is insufficient
 
 If tool use is still needed, call the tool and do not answer the user yet.
 If enough context has been gathered, do not call a tool and respond briefly with ENOUGH_CONTEXT.
@@ -160,7 +166,7 @@ class LiteLLMChatClient:
     ) -> tuple[dict[str, Any], dict[str, int], dict[str, Any]]:
         response = self._chat_completion(
             {
-                "model": self._settings.generation_model,  # TODO: change this model to something smaller/cheaper
+                "model": self._settings.planner_model,
                 "messages": (
                     [{"role": "system", "content": PLANNER_SYSTEM_PROMPT}]
                     + list(messages)
@@ -238,9 +244,9 @@ Rules:
 
 Retrieved context:
 {formatted_context}
-"""
+        """
         payload: dict[str, Any] = {
-            "model": self._settings.generation_model,
+            "model": self._settings.answer_model,
             "messages": [{"role": "system", "content": system_prompt}] + messages,
             "temperature": self._settings.answer_temperature if temperature is None else temperature,
         }

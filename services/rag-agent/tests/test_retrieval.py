@@ -79,29 +79,35 @@ class RetrievalFusionTests(unittest.TestCase):
 class RetrievalPlannerTests(unittest.TestCase):
     def test_plan_retrieval_parses_dense_and_lexical_counts(self) -> None:
         client = LiteLLMChatClient.__new__(LiteLLMChatClient)
+        captured_payload: dict[str, object] = {}
         client._settings = SimpleNamespace(
-            generation_model="test-model",
+            planner_model="test-planner-model",
             planner_temperature=0.0,
         )
-        client._chat_completion = lambda payload: {
-            "choices": [
-                {
-                    "message": {
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "retrieve_chunks",
-                                    "arguments": (
-                                        '{"query":"Jane Doe resume","top_k":4,"k_dense":2,"k_lexical":6}'
-                                    )
+
+        def _chat_completion(payload):
+            captured_payload.update(payload)
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "retrieve_chunks",
+                                        "arguments": (
+                                            '{"query":"Jane Doe resume","top_k":4,"k_dense":2,"k_lexical":6}'
+                                        )
+                                    }
                                 }
-                            }
-                        ]
+                            ]
+                        }
                     }
-                }
-            ],
-            "usage": {},
-        }
+                ],
+                "usage": {},
+            }
+
+        client._chat_completion = _chat_completion
 
         plan, usage = client.plan_retrieval(
             messages=[{"role": "user", "content": "Find Jane Doe's resume"}],
@@ -111,6 +117,11 @@ class RetrievalPlannerTests(unittest.TestCase):
         )
 
         self.assertTrue(plan["should_retrieve"])
+        self.assertEqual("test-planner-model", captured_payload["model"])
+        self.assertIn(
+            "Assume neither you nor the downstream answer model has any reliable knowledge",
+            captured_payload["messages"][0]["content"],
+        )
         self.assertEqual("Jane Doe resume", plan["query"])
         self.assertEqual(4, plan["top_k"])
         self.assertEqual(2, plan["k_dense"])
@@ -120,7 +131,7 @@ class RetrievalPlannerTests(unittest.TestCase):
     def test_plan_retrieval_keeps_at_least_one_candidate_source(self) -> None:
         client = LiteLLMChatClient.__new__(LiteLLMChatClient)
         client._settings = SimpleNamespace(
-            generation_model="test-model",
+            planner_model="test-planner-model",
             planner_temperature=0.0,
         )
         client._chat_completion = lambda payload: {
@@ -153,6 +164,35 @@ class RetrievalPlannerTests(unittest.TestCase):
         self.assertEqual(5, plan["top_k"])
         self.assertEqual(5, plan["k_dense"])
         self.assertEqual(0, plan["k_lexical"])
+
+    def test_generate_answer_uses_answer_model(self) -> None:
+        client = LiteLLMChatClient.__new__(LiteLLMChatClient)
+        captured_payload: dict[str, object] = {}
+        client._settings = SimpleNamespace(
+            answer_model="test-answer-model",
+            answer_temperature=0.2,
+        )
+
+        def _chat_completion(payload):
+            captured_payload.update(payload)
+            return {
+                "choices": [{"message": {"content": "Answer [1]"}}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+            }
+
+        client._chat_completion = _chat_completion
+
+        answer, usage = client.generate_answer(
+            messages=[{"role": "user", "content": "What does the policy say?"}],
+            formatted_context="Source [1]\nTitle: Policy\nContent: Example policy text.",
+            temperature=None,
+            max_tokens=None,
+            top_p=None,
+        )
+
+        self.assertEqual("test-answer-model", captured_payload["model"])
+        self.assertEqual("Answer [1]", answer)
+        self.assertEqual(6, usage["total_tokens"])
 
 
 if __name__ == "__main__":
