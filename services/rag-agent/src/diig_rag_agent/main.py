@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from .generation import LiteLLMChatClient
 from .graph import RagWorkflow
@@ -33,32 +34,85 @@ def _normalize_content(content: Any) -> str:
     return str(content)
 
 
-def _normalize_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
+def _normalize_messages(messages: list[dict[str, Any]]) -> list[BaseMessage]:
+    normalized: list[BaseMessage] = []
     for message in messages:
         role = str(message.get("role") or "").strip()
         if not role:
             continue
 
-        normalized_message: dict[str, Any] = {
-            "role": role,
-            "content": _normalize_content(message.get("content")),
-        }
+        content = _normalize_content(message.get("content"))
+        name = str(message.get("name")).strip() if isinstance(message.get("name"), str) else None
 
-        if isinstance(message.get("name"), str):
-            normalized_message["name"] = message["name"]
-        if isinstance(message.get("tool_call_id"), str):
-            normalized_message["tool_call_id"] = message["tool_call_id"]
-
-        normalized.append(normalized_message)
+        if role == "system":
+            normalized.append(SystemMessage(content=content, name=name))
+            continue
+        if role == "user":
+            normalized.append(HumanMessage(content=content, name=name))
+            continue
+        if role == "assistant":
+            normalized.append(
+                AIMessage(
+                    content=content,
+                    name=name,
+                    tool_calls=_normalize_input_tool_calls(message.get("tool_calls")),
+                )
+            )
+            continue
+        if role == "tool":
+            tool_call_id = str(message.get("tool_call_id") or "").strip()
+            if not tool_call_id:
+                continue
+            normalized.append(ToolMessage(content=content, tool_call_id=tool_call_id))
 
     return normalized
 
 
-def _latest_user_query(messages: list[dict[str, Any]]) -> str | None:
+def _normalize_input_tool_calls(tool_calls: Any) -> list[dict[str, Any]]:
+    if not isinstance(tool_calls, list):
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    for index, tool_call in enumerate(tool_calls, start=1):
+        if not isinstance(tool_call, dict):
+            continue
+        function = tool_call.get("function")
+        if not isinstance(function, dict):
+            continue
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+
+        arguments = function.get("arguments")
+        if isinstance(arguments, dict):
+            parsed_arguments = arguments
+        elif isinstance(arguments, str):
+            try:
+                candidate = json.loads(arguments)
+            except json.JSONDecodeError:
+                candidate = {}
+            parsed_arguments = candidate if isinstance(candidate, dict) else {}
+        else:
+            parsed_arguments = {}
+
+        normalized.append(
+            {
+                "id": str(tool_call.get("id") or f"tool_call_{index}"),
+                "name": name,
+                "args": parsed_arguments,
+                "type": "tool_call",
+            }
+        )
+    return normalized
+
+
+def _latest_user_query(messages: list[BaseMessage]) -> str | None:
     for message in reversed(messages):
-        if message.get("role") == "user" and message.get("content"):
-            return str(message["content"]).strip()
+        if not isinstance(message, HumanMessage):
+            continue
+        content = _normalize_content(message.content)
+        if content:
+            return content.strip()
     return None
 
 
