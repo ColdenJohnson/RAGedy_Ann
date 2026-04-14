@@ -1,11 +1,50 @@
 from __future__ import annotations
 
 import unittest
-from types import SimpleNamespace
 
-from diig_rag_agent.generation import LiteLLMChatClient
+from langchain_core.messages import AIMessage, HumanMessage
+
+from diig_rag_agent.generation import LiteLLMChatClient, PLANNER_SYSTEM_PROMPT
 from diig_rag_agent.retrieval import ReciprocalRankFusionStrategy
 from diig_rag_agent.schemas import RetrievedChunk
+from diig_rag_agent.tools import build_rag_tools
+
+
+class _FakePlannerModel:
+    def __init__(self, response: AIMessage) -> None:
+        self._response = response
+        self.bound_tools = None
+        self.bound_kwargs: dict[str, object] = {}
+        self.invocations: list[list[object]] = []
+
+    def bind_tools(self, tools, **kwargs):
+        self.bound_tools = list(tools)
+        self.bound_kwargs = dict(kwargs)
+        return self
+
+    def invoke(self, messages):
+        self.invocations.append(list(messages))
+        return self._response
+
+
+class _FakeAnswerModel:
+    def __init__(self, response: AIMessage) -> None:
+        self._response = response
+        self.bound_kwargs: dict[str, object] = {}
+        self.invocations: list[list[object]] = []
+
+    def bind(self, **kwargs):
+        self.bound_kwargs = dict(kwargs)
+        return self
+
+    def invoke(self, messages):
+        self.invocations.append(list(messages))
+        return self._response
+
+
+class _FakeRetriever:
+    def retrieve_chunks(self, *args, **kwargs):
+        return []
 
 
 class RetrievalFusionTests(unittest.TestCase):
@@ -77,82 +116,62 @@ class RetrievalFusionTests(unittest.TestCase):
 
 
 class RetrievalPlannerTests(unittest.TestCase):
-    def test_plan_retrieval_parses_dense_and_lexical_counts(self) -> None:
-        client = LiteLLMChatClient.__new__(LiteLLMChatClient)
-        client._settings = SimpleNamespace(
-            generation_model="test-model",
-            planner_temperature=0.0,
-        )
-        client._chat_completion = lambda payload: {
-            "choices": [
+    def test_plan_tool_step_returns_native_tool_calls_and_usage(self) -> None:
+        response = AIMessage(
+            content="",
+            tool_calls=[
                 {
-                    "message": {
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "retrieve_chunks",
-                                    "arguments": (
-                                        '{"query":"Jane Doe resume","top_k":4,"k_dense":2,"k_lexical":6}'
-                                    )
-                                }
-                            }
-                        ]
-                    }
+                    "id": "call_1",
+                    "name": "retrieve_chunks",
+                    "args": {
+                        "query": "Jane Doe resume",
+                        "top_k": 4,
+                        "k_dense": 2,
+                        "k_lexical": 6,
+                    },
+                    "type": "tool_call",
                 }
             ],
-            "usage": {},
-        }
-
-        plan, usage = client.plan_retrieval(
-            messages=[{"role": "user", "content": "Find Jane Doe's resume"}],
-            default_filters={},
-            default_top_k=6,
-            latest_user_query="Find Jane Doe's resume",
+            usage_metadata={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
         )
-
-        self.assertTrue(plan["should_retrieve"])
-        self.assertEqual("Jane Doe resume", plan["query"])
-        self.assertEqual(4, plan["top_k"])
-        self.assertEqual(2, plan["k_dense"])
-        self.assertEqual(6, plan["k_lexical"])
-        self.assertEqual(0, usage["total_tokens"])
-
-    def test_plan_retrieval_keeps_at_least_one_candidate_source(self) -> None:
         client = LiteLLMChatClient.__new__(LiteLLMChatClient)
-        client._settings = SimpleNamespace(
-            generation_model="test-model",
-            planner_temperature=0.0,
-        )
-        client._chat_completion = lambda payload: {
-            "choices": [
-                {
-                    "message": {
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "retrieve_chunks",
-                                    "arguments": (
-                                        '{"query":"specific keyword","top_k":5,"k_dense":0,"k_lexical":0}'
-                                    )
-                                }
-                            }
-                        ]
-                    }
-                }
-            ],
-            "usage": {},
-        }
+        client._planner_llm = _FakePlannerModel(response)
 
-        plan, _ = client.plan_retrieval(
-            messages=[{"role": "user", "content": "specific keyword"}],
-            default_filters={},
-            default_top_k=6,
-            latest_user_query="specific keyword",
+        tools = build_rag_tools(_FakeRetriever())
+        message, usage = client.plan_tool_step(
+            messages=[HumanMessage(content="Find Jane Doe's resume")],
+            tools=tools,
         )
 
-        self.assertEqual(5, plan["top_k"])
-        self.assertEqual(5, plan["k_dense"])
-        self.assertEqual(0, plan["k_lexical"])
+        self.assertEqual("Jane Doe resume", message.tool_calls[0]["args"]["query"])
+        self.assertEqual(5, usage["total_tokens"])
+        self.assertTrue(client._planner_llm.bound_kwargs["parallel_tool_calls"])
+        self.assertEqual("retrieve_chunks", client._planner_llm.bound_tools[0].name)
+        self.assertEqual(PLANNER_SYSTEM_PROMPT, client._planner_llm.invocations[0][0].content)
+
+    def test_generate_answer_uses_answer_model_and_overrides(self) -> None:
+        response = AIMessage(
+            content="Answer [1]",
+            usage_metadata={"input_tokens": 4, "output_tokens": 2, "total_tokens": 6},
+        )
+        client = LiteLLMChatClient.__new__(LiteLLMChatClient)
+        client._answer_llm = _FakeAnswerModel(response)
+
+        answer, usage = client.generate_answer(
+            messages=[HumanMessage(content="What does the policy say?")],
+            formatted_context="Source [1]\nTitle: Policy\nContent: Example policy text.",
+            temperature=0.5,
+            max_tokens=256,
+            top_p=0.9,
+        )
+
+        self.assertEqual("Answer [1]", answer)
+        self.assertEqual(6, usage["total_tokens"])
+        self.assertEqual(
+            {"temperature": 0.5, "max_tokens": 256, "top_p": 0.9},
+            client._answer_llm.bound_kwargs,
+        )
+        self.assertIn("Retrieved context:", client._answer_llm.invocations[0][0].content)
 
 
 if __name__ == "__main__":

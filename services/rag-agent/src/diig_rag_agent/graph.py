@@ -3,27 +3,30 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, TypedDict
+from typing import Annotated, Any, TypedDict
 
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode
 
 from .generation import LiteLLMChatClient
 from .retrieval import Retriever
 from .schemas import CitationSource, RetrievedChunk
+from .tools import build_rag_tools
 
 logger = logging.getLogger("uvicorn.error")
 
 
 class RagGraphState(TypedDict, total=False):
-    messages: list[dict[str, Any]]
+    request_messages: list[BaseMessage]
+    messages: Annotated[list[BaseMessage], add_messages]
     user_query: str
     requested_filters: dict[str, Any]
     requested_top_k: int
     temperature: float | None
     max_tokens: int | None
     top_p: float | None
-    planner_messages: list[dict[str, Any]]
-    pending_tool_call: dict[str, Any] | None
     tool_round_count: int
     retrieval_round_count: int
     tool_trace: list[dict[str, Any]]
@@ -46,13 +49,13 @@ class RagWorkflow:
         self._llm_client = llm_client
         self._retriever = retriever
         self._max_tool_rounds = max(1, int(max_tool_rounds))
-        self._tool_executors = {
-            "retrieve_chunks": self._execute_retrieve_chunks_tool,
-        }
+        self._tools = build_rag_tools(retriever)
+        self._tool_node = ToolNode(self._tools)
 
         graph = StateGraph(RagGraphState)
         graph.add_node("plan_tool_step", self._plan_tool_step)
-        graph.add_node("execute_tool", self._execute_tool)
+        graph.add_node("execute_tools", self._tool_node)
+        graph.add_node("collect_tool_output", self._collect_tool_output)
         graph.add_node("format_context", self._format_context)
         graph.add_node("generate_answer", self._generate_answer)
 
@@ -61,14 +64,15 @@ class RagWorkflow:
             "plan_tool_step",
             self._route_after_plan_tool_step,
             {
-                "execute_tool": "execute_tool",
+                "execute_tools": "execute_tools",
                 "format_context": "format_context",
                 "answer": "generate_answer",
             },
         )
+        graph.add_edge("execute_tools", "collect_tool_output")
         graph.add_conditional_edges(
-            "execute_tool",
-            self._route_after_execute_tool,
+            "collect_tool_output",
+            self._route_after_collect_tool_output,
             {
                 "continue": "plan_tool_step",
                 "format_context": "format_context",
@@ -83,7 +87,7 @@ class RagWorkflow:
     def run(
         self,
         *,
-        messages: list[dict[str, Any]],
+        messages: list[BaseMessage],
         user_query: str,
         filters: dict[str, Any],
         top_k: int,
@@ -91,16 +95,16 @@ class RagWorkflow:
         max_tokens: int | None,
         top_p: float | None,
     ) -> dict[str, Any]:
+        initial_messages = list(messages)
         initial_state: RagGraphState = {
-            "messages": messages,
+            "request_messages": list(initial_messages),
+            "messages": initial_messages,
             "user_query": user_query,
             "requested_filters": filters,
             "requested_top_k": top_k,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "top_p": top_p,
-            "planner_messages": [],
-            "pending_tool_call": None,
             "tool_round_count": 0,
             "retrieval_round_count": 0,
             "tool_trace": [],
@@ -114,145 +118,95 @@ class RagWorkflow:
         return self._graph.invoke(initial_state)
 
     def _plan_tool_step(self, state: RagGraphState) -> dict[str, Any]:
-        action, usage, assistant_message = self._llm_client.plan_tool_step(
+        assistant_message, usage = self._llm_client.plan_tool_step(
             messages=state["messages"],
-            planner_messages=state.get("planner_messages", []),
+            tools=self._tools,
         )
-        planner_messages = list(state.get("planner_messages", []))
-        if assistant_message:
-            planner_messages.append(assistant_message)
         return {
-            "pending_tool_call": action.get("pending_tool_call"),
-            "planner_messages": planner_messages,
+            "messages": [assistant_message],
             "planner_usage": _sum_usage_dicts(
-                state.get("planner_usage", {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}),
+                state.get(
+                    "planner_usage",
+                    {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                ),
                 usage,
             ),
         }
 
     def _route_after_plan_tool_step(self, state: RagGraphState) -> str:
-        if state.get("pending_tool_call"):
-            return "execute_tool"
+        if _last_message_has_tool_calls(state.get("messages", [])):
+            return "execute_tools"
         if int(state.get("retrieval_round_count", 0) or 0) > 0:
             return "format_context"
         return "answer"
 
-    def _execute_tool(self, state: RagGraphState) -> dict[str, Any]:
-        pending_tool_call = state.get("pending_tool_call") or {}
-        tool_name = str(pending_tool_call.get("name") or "").strip()
-        tool_call_id = str(pending_tool_call.get("id") or "tool_call_1")
-        arguments = pending_tool_call.get("arguments")
-        if not isinstance(arguments, dict):
-            arguments = {}
+    def _collect_tool_output(self, state: RagGraphState) -> dict[str, Any]:
+        messages = state.get("messages", [])
+        tool_messages = _trailing_tool_messages(messages)
+        tool_calls = _latest_tool_call_map(messages)
 
-        tool_result, tool_updates = self._dispatch_tool(
-            state=state,
-            tool_name=tool_name,
-            arguments=arguments,
-        )
-        planner_messages = list(state.get("planner_messages", []))
-        planner_messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": tool_call_id,
-                "content": json.dumps(tool_result, ensure_ascii=False, default=str),
-            }
-        )
-        updates: dict[str, Any] = {
-            "planner_messages": planner_messages,
-            "pending_tool_call": None,
-            "tool_round_count": int(state.get("tool_round_count", 0) or 0) + 1,
-            "tool_trace": list(state.get("tool_trace", []))
-            + [
+        retrieval_round_count = int(state.get("retrieval_round_count", 0) or 0)
+        retrieved_chunks = list(state.get("retrieved_chunks", []))
+        tool_trace = list(state.get("tool_trace", []))
+
+        for tool_message in tool_messages:
+            tool_call = tool_calls.get(tool_message.tool_call_id, {})
+            result = _tool_message_result(tool_message)
+            tool_trace.append(
                 _tool_trace_entry(
-                    call_id=tool_call_id,
-                    name=tool_name,
-                    arguments=arguments,
-                    result=tool_result,
+                    call_id=tool_message.tool_call_id,
+                    name=str(tool_call.get("name") or "tool"),
+                    arguments=tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {},
+                    result=result,
                 )
-            ],
-        }
-        updates.update(tool_updates)
-        return updates
+            )
 
-    def _route_after_execute_tool(self, state: RagGraphState) -> str:
+            artifact = getattr(tool_message, "artifact", None)
+            if not isinstance(artifact, dict) or artifact.get("tool") != "retrieve_chunks":
+                continue
+
+            chunks = [
+                RetrievedChunk.model_validate(chunk)
+                for chunk in artifact.get("retrieved_chunks", [])
+                if isinstance(chunk, dict)
+            ]
+            retrieval_round_count += 1
+            logger.info(
+                "RAG retrieval round:\n%s",
+                _format_retrieval_round_log(
+                    retrieval_round=retrieval_round_count,
+                    query=str(artifact.get("query") or state["user_query"]),
+                    filters=artifact.get("filters") if isinstance(artifact.get("filters"), dict) else {},
+                    top_k=_clamp_top_k(artifact.get("top_k"), default=state["requested_top_k"]),
+                    k_dense=_candidate_top_k(
+                        artifact.get("k_dense"),
+                        default=state["requested_top_k"],
+                    ),
+                    k_lexical=_candidate_top_k(
+                        artifact.get("k_lexical"),
+                        default=state["requested_top_k"],
+                    ),
+                    chunks=chunks,
+                ),
+            )
+            retrieved_chunks = _merge_retrieved_chunks(
+                retrieved_chunks,
+                [chunk.model_dump() for chunk in chunks],
+            )
+
+        return {
+            "tool_round_count": int(state.get("tool_round_count", 0) or 0) + 1,
+            "tool_trace": tool_trace,
+            "retrieved_chunks": retrieved_chunks,
+            "retrieval_round_count": retrieval_round_count,
+        }
+
+    def _route_after_collect_tool_output(self, state: RagGraphState) -> str:
         if int(state.get("tool_round_count", 0) or 0) >= self._max_tool_rounds:
             if int(state.get("retrieval_round_count", 0) or 0) > 0:
                 return "format_context"
             return "answer"
         return "continue"
-
-    def _dispatch_tool(
-        self,
-        *,
-        state: RagGraphState,
-        tool_name: str,
-        arguments: dict[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        executor = self._tool_executors.get(tool_name)
-        if executor is None:
-            logger.warning("RAG planner requested unsupported tool: %s", tool_name or "unknown")
-            return (
-                {
-                    "tool": tool_name or "unknown",
-                    "error": f"Unsupported tool: {tool_name or 'unknown'}",
-                },
-                {},
-            )
-        return executor(state=state, arguments=arguments)
-
-    def _execute_retrieve_chunks_tool(
-        self,
-        *,
-        state: RagGraphState,
-        arguments: dict[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        query = str(arguments.get("query") or state["user_query"]).strip() or state["user_query"]
-        filters = arguments.get("filters") if isinstance(arguments.get("filters"), dict) else {}
-        filters = filters or state["requested_filters"]
-        top_k = _clamp_top_k(arguments.get("top_k"), default=state["requested_top_k"])
-        k_dense = _candidate_top_k(arguments.get("k_dense"), default=top_k)
-        k_lexical = _candidate_top_k(arguments.get("k_lexical"), default=top_k)
-        if k_dense <= 0 and k_lexical <= 0:
-            k_dense = top_k
-
-        chunks = self._retriever.retrieve_chunks(
-            query,
-            filters,
-            top_k,
-            k_dense=k_dense,
-            k_lexical=k_lexical,
-        )
-        retrieval_round = int(state.get("retrieval_round_count", 0) or 0) + 1
-        logger.info(
-            "RAG retrieval round:\n%s",
-            _format_retrieval_round_log(
-                retrieval_round=retrieval_round,
-                query=query,
-                filters=filters,
-                top_k=top_k,
-                k_dense=k_dense,
-                k_lexical=k_lexical,
-                chunks=chunks,
-            ),
-        )
-        return (
-            _build_retrieve_tool_result(
-                query=query,
-                filters=filters,
-                top_k=top_k,
-                k_dense=k_dense,
-                k_lexical=k_lexical,
-                chunks=chunks,
-            ),
-            {
-                "retrieved_chunks": _merge_retrieved_chunks(
-                    state.get("retrieved_chunks", []),
-                    [chunk.model_dump() for chunk in chunks],
-                ),
-                "retrieval_round_count": retrieval_round,
-            },
-        )
 
     def _format_context(self, state: RagGraphState) -> dict[str, Any]:
         chunks = [RetrievedChunk.model_validate(chunk) for chunk in state.get("retrieved_chunks", [])]
@@ -290,7 +244,7 @@ class RagWorkflow:
 
     def _generate_answer(self, state: RagGraphState) -> dict[str, Any]:
         answer_text, usage = self._llm_client.generate_answer(
-            messages=state["messages"],
+            messages=state["request_messages"],
             formatted_context=state.get("formatted_context", "No relevant chunks were retrieved."),
             temperature=state.get("temperature"),
             max_tokens=state.get("max_tokens"),
@@ -375,46 +329,6 @@ def _merge_retrieved_chunks(
     return merged
 
 
-def _build_retrieve_tool_result(
-    *,
-    query: str,
-    filters: dict[str, Any],
-    top_k: int,
-    k_dense: int,
-    k_lexical: int,
-    chunks: list[RetrievedChunk],
-) -> dict[str, Any]:
-    return {
-        "tool": "retrieve_chunks",
-        "query": query,
-        "filters": filters,
-        "top_k": top_k,
-        "k_dense": k_dense,
-        "k_lexical": k_lexical,
-        "signals": {
-            "returned_chunk_count": len(chunks),
-            "unique_document_count": len({chunk.document_id for chunk in chunks}),
-            "has_results": bool(chunks),
-        },
-        "returned_chunks": [
-            _planner_chunk_summary(index=index, chunk=chunk)
-            for index, chunk in enumerate(chunks, start=1)
-        ],
-    }
-
-
-def _planner_chunk_summary(*, index: int, chunk: RetrievedChunk) -> dict[str, Any]:
-    summary: dict[str, Any] = {
-        "rank": index,
-        "chunk_id": chunk.id,
-        "title": chunk.title,
-        "snippet": _snippet(chunk.text, limit=160),
-    }
-    if chunk.chunk_location:
-        summary["chunk_location"] = chunk.chunk_location
-    return summary
-
-
 def _format_retrieval_round_log(
     *,
     retrieval_round: int,
@@ -474,6 +388,8 @@ def _context_location(chunk: RetrievedChunk) -> str:
     if file_name not in (None, ""):
         parts.append(str(file_name))
     return " | ".join(parts)
+
+
 def _snippet(text: str, *, limit: int = 400) -> str:
     normalized = " ".join(str(text or "").split())
     if len(normalized) <= limit:
@@ -481,15 +397,68 @@ def _snippet(text: str, *, limit: int = 400) -> str:
     return normalized[: limit - 3].rstrip() + "..."
 
 
+def _last_message_has_tool_calls(messages: list[BaseMessage]) -> bool:
+    if not messages:
+        return False
+    last_message = messages[-1]
+    return isinstance(last_message, AIMessage) and bool(last_message.tool_calls)
+
+
+def _trailing_tool_messages(messages: list[BaseMessage]) -> list[ToolMessage]:
+    trailing: list[ToolMessage] = []
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            break
+        trailing.append(message)
+    trailing.reverse()
+    return trailing
+
+
+def _latest_tool_call_map(messages: list[BaseMessage]) -> dict[str, dict[str, Any]]:
+    for message in reversed(messages):
+        if not isinstance(message, AIMessage):
+            continue
+        if not message.tool_calls:
+            continue
+        return {
+            str(tool_call.get("id")): tool_call
+            for tool_call in message.tool_calls
+            if isinstance(tool_call, dict) and tool_call.get("id")
+        }
+    return {}
+
+
+def _tool_message_result(message: ToolMessage) -> Any:
+    content = message.content
+    if isinstance(content, str):
+        try:
+            return json.loads(content)
+        except json.JSONDecodeError:
+            return content
+    if isinstance(content, list):
+        return [_tool_message_content_item(item) for item in content]
+    return content
+
+
+def _tool_message_content_item(item: Any) -> Any:
+    if isinstance(item, str):
+        return item
+    if not isinstance(item, dict):
+        return str(item)
+    if item.get("type") == "text" and isinstance(item.get("text"), str):
+        return item["text"]
+    return item
+
+
 def _tool_trace_entry(
     *,
     call_id: str,
     name: str,
     arguments: dict[str, Any],
-    result: dict[str, Any],
+    result: Any,
 ) -> dict[str, Any]:
     return {
-        "call_id": call_id,
+        "call_id": call_id or "tool_call",
         "name": name or "unknown_tool",
         "arguments": dict(arguments),
         "result": result,
