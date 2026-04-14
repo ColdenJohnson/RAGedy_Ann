@@ -58,6 +58,24 @@ class Settings(BaseModel):
 
     replace_existing_documents: bool = True
 
+    sync_provider: str = "google_drive"
+    sync_poll_seconds: int = 30
+    sync_batch_size: int = 100
+    sync_debounce_seconds: int = 45
+    sync_task_lease_seconds: int = 120
+    sync_max_retries: int = 5
+    sync_retry_base_seconds: int = 5
+    sync_state_db_path: str = "/workspace/state/doc_ingest_sync.db"
+    sync_ingest_origin: str = "google_drive_sync"
+    sync_queue_claim_limit: int = 50
+
+    sync_google_credentials_json: str | None = None
+    sync_google_credentials_path: str | None = None
+    sync_google_impersonate_user: str | None = None
+    sync_google_folder_id: str | None = None
+    sync_google_shared_drive_id: str | None = None
+    sync_google_include_shared_drives: bool = True
+
     @field_validator(
         "input_dir",
         "file_glob",
@@ -69,6 +87,9 @@ class Settings(BaseModel):
         "cohere_embed_model",
         "pdf_strategy",
         "pptx_strategy",
+        "sync_provider",
+        "sync_state_db_path",
+        "sync_ingest_origin",
     )
     @classmethod
     def _strip_required_values(cls, value: str) -> str:
@@ -76,6 +97,15 @@ class Settings(BaseModel):
         if not text:
             raise ValueError("must be set")
         return text
+
+    # Treat blank optional credential settings as unset instead of empty strings.
+    @field_validator("sync_google_credentials_json", "sync_google_credentials_path", mode="before")
+    @classmethod
+    def _normalize_optional_str(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
 
     @field_validator("chunk_soft_max_characters")
     @classmethod
@@ -85,7 +115,30 @@ class Settings(BaseModel):
             raise ValueError("chunk_soft_max_characters must be <= chunk_max_characters")
         return value
 
+    # Reject queue and batch sizes that would make the worker unusable.
+    @field_validator("sync_batch_size", "sync_queue_claim_limit")
+    @classmethod
+    def _validate_positive_sizes(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("must be >= 1")
+        return value
 
+    # Reject negative timing and retry settings.
+    @field_validator(
+        "sync_poll_seconds",
+        "sync_debounce_seconds",
+        "sync_task_lease_seconds",
+        "sync_max_retries",
+        "sync_retry_base_seconds",
+    )
+    @classmethod
+    def _validate_non_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("must be >= 0")
+        return value
+
+
+# Build one shared Settings object from env vars for both one-off ingest and sync.
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings(
@@ -130,6 +183,28 @@ def get_settings() -> Settings:
         ),
         replace_existing_documents=_env_bool(
             "DOC_INGEST_REPLACE_EXISTING_DOCUMENTS",
+            True,
+        ),
+        sync_provider=os.getenv("DOC_INGEST_SYNC_PROVIDER", "google_drive"),
+        sync_poll_seconds=_env_int("DOC_INGEST_SYNC_POLL_SECONDS", 30),
+        sync_batch_size=_env_int("DOC_INGEST_SYNC_BATCH_SIZE", 100),
+        sync_debounce_seconds=_env_int("DOC_INGEST_SYNC_DEBOUNCE_SECONDS", 45),
+        sync_task_lease_seconds=_env_int("DOC_INGEST_SYNC_TASK_LEASE_SECONDS", 120),
+        sync_max_retries=_env_int("DOC_INGEST_SYNC_MAX_RETRIES", 5),
+        sync_retry_base_seconds=_env_int("DOC_INGEST_SYNC_RETRY_BASE_SECONDS", 5),
+        sync_state_db_path=os.getenv(
+            "DOC_INGEST_SYNC_STATE_DB_PATH",
+            "/workspace/state/doc_ingest_sync.db",
+        ),
+        sync_ingest_origin=os.getenv("DOC_INGEST_SYNC_INGEST_ORIGIN", "google_drive_sync"),
+        sync_queue_claim_limit=_env_int("DOC_INGEST_SYNC_QUEUE_CLAIM_LIMIT", 50),
+        sync_google_credentials_json=os.getenv("DOC_INGEST_SYNC_GOOGLE_CREDENTIALS_JSON"),
+        sync_google_credentials_path=os.getenv("DOC_INGEST_SYNC_GOOGLE_CREDENTIALS_PATH"),
+        sync_google_impersonate_user=os.getenv("DOC_INGEST_SYNC_GOOGLE_IMPERSONATE_USER"),
+        sync_google_folder_id=os.getenv("DOC_INGEST_SYNC_GOOGLE_FOLDER_ID"),
+        sync_google_shared_drive_id=os.getenv("DOC_INGEST_SYNC_GOOGLE_SHARED_DRIVE_ID"),
+        sync_google_include_shared_drives=_env_bool(
+            "DOC_INGEST_SYNC_GOOGLE_INCLUDE_SHARED_DRIVES",
             True,
         ),
     )

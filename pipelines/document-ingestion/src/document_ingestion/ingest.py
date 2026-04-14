@@ -1,45 +1,24 @@
 from __future__ import annotations
 
 import argparse
-import fnmatch
-import hashlib
 import json
 import re
 import unicodedata
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .chunking import build_document_chunks
-from .settings import get_settings
-from .store import CohereEmbedder, QdrantChunkStore, make_point
-from .unstructured_api import (
-    DOCX_MIME_TYPE,
-    PDF_MIME_TYPE,
-    PPTX_MIME_TYPE,
-    UnstructuredClient,
+from .processing import (
+    DocumentConfig,
+    PointBuildInput,
+    build_points_from_unstructured,
+    infer_document_config,
+    iter_supported_documents,
+    sha256_file,
+    source_modified_at,
 )
-
-SUPPORTED_DOCUMENT_TYPES: dict[str, dict[str, Any]] = {
-    ".docx": {
-        "doc_type": "docx",
-        "mime_type": DOCX_MIME_TYPE,
-        "extract_image_block_types": (),
-        "extra_fields": (),
-    },
-    ".pdf": {
-        "doc_type": "pdf",
-        "mime_type": PDF_MIME_TYPE,
-        "extract_image_block_types": ("Image", "Table"),
-        "extra_fields": (),
-    },
-    ".pptx": {
-        "doc_type": "pptx",
-        "mime_type": PPTX_MIME_TYPE,
-        "extract_image_block_types": (),
-        "extra_fields": (("include_slide_notes", "false"),),
-    },
-}
+from .settings import get_settings
+from .store import CohereEmbedder, QdrantChunkStore
+from .unstructured_api import UnstructuredClient
 
 
 def _parse_args() -> argparse.Namespace:
@@ -85,40 +64,32 @@ def _slugify(value: str) -> str:
     return slug or "document"
 
 
-def _source_modified_at(file_path: Path) -> str:
-    timestamp = file_path.stat().st_mtime
-    return datetime.fromtimestamp(timestamp, tz=UTC).isoformat()
-
-
-def _file_sha256(file_path: Path) -> str:
-    hasher = hashlib.sha256()
-    with file_path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-
+# Reuse the shared file-discovery rules so one-off ingest matches sync support rules.
 def _collect_documents(input_dir: Path, pattern: str) -> list[Path]:
-    return sorted(
-        path
-        for path in input_dir.rglob("*")
-        if path.is_file()
-        and path.suffix.lower() in SUPPORTED_DOCUMENT_TYPES
-        and fnmatch.fnmatch(path.name, pattern)
-    )
+    return list(iter_supported_documents(input_dir, pattern))
 
 
+# Adapt the shared document config into the older dict shape used by this CLI.
 def _document_config(file_path: Path, settings) -> dict[str, Any]:
-    config = dict(SUPPORTED_DOCUMENT_TYPES[file_path.suffix.lower()])
-    if config["doc_type"] == "pdf":
-        config["strategy"] = settings.pdf_strategy
-    elif config["doc_type"] == "pptx":
-        config["strategy"] = settings.pptx_strategy
-    else:
-        config["strategy"] = None
-    return config
+    config = infer_document_config(
+        file_name=file_path.name,
+        mime_type=None,
+        settings=settings,
+    )
+    return _config_dict(config)
 
 
+def _config_dict(config: DocumentConfig) -> dict[str, Any]:
+    return {
+        "doc_type": config.doc_type,
+        "mime_type": config.mime_type,
+        "strategy": config.strategy,
+        "extract_image_block_types": config.extract_image_block_types,
+        "extra_fields": config.extra_fields,
+    }
+
+
+# Run the one-off local ingest flow using the shared processing helpers.
 def main() -> int:
     args = _parse_args()
     settings = get_settings()
@@ -148,9 +119,13 @@ def main() -> int:
 
     for file_path in documents:
         try:
-            document_config = _document_config(file_path, settings)
-            doc_type = str(document_config["doc_type"])
-            mime_type = str(document_config["mime_type"])
+            document_config = infer_document_config(
+                file_name=file_path.name,
+                mime_type=None,
+                settings=settings,
+            )
+            doc_type = document_config.doc_type
+            mime_type = document_config.mime_type
             sidecar = _load_sidecar_metadata(file_path)
             document_id = str(sidecar.get("document_id") or _slugify(file_path.stem))
             title = str(sidecar.get("title") or _title_from_filename(file_path))
@@ -161,75 +136,33 @@ def main() -> int:
             element_dicts = unstructured.partition_file(
                 file_path,
                 mime_type=mime_type,
-                strategy=document_config.get("strategy"),
-                extract_image_block_types=document_config.get("extract_image_block_types"),
-                extra_fields=document_config.get("extra_fields"),
+                strategy=document_config.strategy,
+                extract_image_block_types=document_config.extract_image_block_types,
+                extra_fields=document_config.extra_fields,
             )
-            chunk_build = build_document_chunks(
-                element_dicts,
-                doc_type=doc_type,
-                max_characters=settings.chunk_max_characters,
-                new_after_n_chars=settings.chunk_soft_max_characters,
-                overlap=settings.chunk_overlap,
-                overlap_all=settings.chunk_overlap_all,
-                multipage_sections=settings.chunk_multipage_sections,
-                combine_text_under_n_chars=settings.chunk_combine_text_under_n_chars,
+            points, chunk_build = build_points_from_unstructured(
+                settings=settings,
+                embedder=embedder,
+                element_dicts=element_dicts,
+                point_input=PointBuildInput(
+                    document_id=document_id,
+                    title=title,
+                    source_url=source_url,
+                    acl=acl,
+                    extra_metadata=extra_metadata,
+                    doc_type=doc_type,
+                    mime_type=mime_type,
+                    source_file_sha256=sha256_file(file_path),
+                    source_modified_at=source_modified_at(file_path),
+                    file_name=file_path.name,
+                    file_path=str(file_path.relative_to(input_dir)),
+                ),
             )
-            chunks = chunk_build.chunks
             for skipped_message in chunk_build.skipped_messages:
                 print(f"{file_path.name}: {skipped_message}")
-            if not chunks:
-                raise RuntimeError("document produced no chunks")
 
             if settings.replace_existing_documents:
                 store.delete_document(document_id)
-
-            # TODO: Should this embedding maybe be done based on a summary sentence?
-            embeddings = embedder.embed_texts(
-                [chunk.text for chunk in chunks],
-                input_type="search_document",
-            )
-
-            relative_path = str(file_path.relative_to(input_dir))
-            document_sha256 = _file_sha256(file_path)
-            source_modified_at = _source_modified_at(file_path)
-            ingested_at = datetime.now(tz=UTC).isoformat()
-
-            points = []
-            for chunk_index, (chunk, vector) in enumerate(
-                zip(chunks, embeddings, strict=True),
-                start=1,
-            ):
-                payload = {
-                    "document_id": document_id,
-                    "title": title,
-                    "source_url": source_url,
-                    "chunk_location": chunk.location,
-                    "chunk_type": chunk.chunk_type,
-                    "acl": acl,
-                    "text": chunk.text,
-                    "doc_type": doc_type,
-                    "metadata": {
-                        **extra_metadata,
-                        **chunk.metadata,
-                        "chunk_index": chunk_index,
-                        "file_name": file_path.name,
-                        "file_path": relative_path,
-                        "source_format": doc_type,
-                        "file_mime_type": mime_type,
-                        "source_file_sha256": document_sha256,
-                        "source_modified_at": source_modified_at,
-                        "ingested_at": ingested_at,
-                    },
-                }
-                points.append(
-                    make_point(
-                        document_id=document_id,
-                        chunk_index=chunk_index,
-                        vector=vector,
-                        payload=payload,
-                    )
-                )
 
             store.upsert_chunks(points)
             total_documents += 1

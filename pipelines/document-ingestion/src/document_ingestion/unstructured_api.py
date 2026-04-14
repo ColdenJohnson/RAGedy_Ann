@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import time
 from pathlib import Path
 from typing import Any, Sequence
@@ -40,10 +41,33 @@ class UnstructuredClient:
             ) from last_error
         raise RuntimeError(f"Timed out waiting for the Unstructured API at {health_url}")
 
+    # Keep the file-path API for local ingest while routing work through the byte-based path.
     def partition_file(
         self,
         file_path: Path,
         *,
+        mime_type: str,
+        strategy: str | None = None,
+        extract_image_block_types: Sequence[str] | None = None,
+        extra_fields: Sequence[tuple[str, str]] | None = None,
+    ) -> list[dict[str, Any]]:
+        with file_path.open("rb") as handle:
+            file_bytes = handle.read()
+        return self.partition_bytes(
+            file_bytes=file_bytes,
+            file_name=file_path.name,
+            mime_type=mime_type,
+            strategy=strategy,
+            extract_image_block_types=extract_image_block_types,
+            extra_fields=extra_fields,
+        )
+
+    # Send in-memory file bytes to Unstructured so sync can ingest Drive downloads without temp files.
+    def partition_bytes(
+        self,
+        *,
+        file_bytes: bytes,
+        file_name: str,
         mime_type: str,
         strategy: str | None = None,
         extract_image_block_types: Sequence[str] | None = None,
@@ -68,32 +92,31 @@ class UnstructuredClient:
             else:
                 data[key] = [existing_value, value]
 
-        with file_path.open("rb") as handle:
-            files = {
-                "files": (file_path.name, handle, mime_type),
-            }
-            try:
-                response = httpx.post(
-                    self._settings.unstructured_url,
-                    headers=headers,
-                    files=files,
-                    data=data,
-                    timeout=self._settings.request_timeout_seconds,
-                )
-                response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                body = exc.response.text[:500]
-                raise RuntimeError(
-                    f"Unstructured request failed for {file_path.name} "
-                    f"with status {exc.response.status_code}: {body}"
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise RuntimeError(
-                    f"Unable to reach the Unstructured API for {file_path.name}: {exc}"
-                ) from exc
+        files = {
+            "files": (file_name, io.BytesIO(file_bytes), mime_type),
+        }
+        try:
+            response = httpx.post(
+                self._settings.unstructured_url,
+                headers=headers,
+                files=files,
+                data=data,
+                timeout=self._settings.request_timeout_seconds,
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            body = exc.response.text[:500]
+            raise RuntimeError(
+                f"Unstructured request failed for {file_name} "
+                f"with status {exc.response.status_code}: {body}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Unable to reach the Unstructured API for {file_name}: {exc}"
+            ) from exc
 
         payload = response.json()
         if not isinstance(payload, list):
-            raise RuntimeError(f"Unexpected Unstructured response for {file_path.name}")
+            raise RuntimeError(f"Unexpected Unstructured response for {file_name}")
 
         return [item for item in payload if isinstance(item, dict)]

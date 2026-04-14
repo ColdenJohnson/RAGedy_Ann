@@ -86,25 +86,22 @@ class QdrantChunkStore:
             )
         self._ensure_payload_indexes()
 
+    # Create the payload indexes the sync worker relies on for targeted deletes and filters.
     def _ensure_payload_indexes(self) -> None:
-        self._client.create_payload_index(
-            collection_name=self._settings.qdrant_collection_name,
-            field_name="document_id",
-            field_schema=models.PayloadSchemaType.KEYWORD,
-            wait=True,
-        )
-        self._client.create_payload_index(
-            collection_name=self._settings.qdrant_collection_name,
-            field_name="doc_type",
-            field_schema=models.PayloadSchemaType.KEYWORD,
-            wait=True,
-        )
-        self._client.create_payload_index(
-            collection_name=self._settings.qdrant_collection_name,
-            field_name="chunk_type",
-            field_schema=models.PayloadSchemaType.KEYWORD,
-            wait=True,
-        )
+        for field_name in (
+            "document_id",
+            "doc_type",
+            "chunk_type",
+            "source_provider",
+            "source_file_id",
+            "ingest_origin",
+        ):
+            self._client.create_payload_index(
+                collection_name=self._settings.qdrant_collection_name,
+                field_name=field_name,
+                field_schema=models.PayloadSchemaType.KEYWORD,
+                wait=True,
+            )
 
     def delete_document(self, document_id: str) -> None:
         selector = models.FilterSelector(
@@ -114,6 +111,38 @@ class QdrantChunkStore:
                         key="document_id",
                         match=models.MatchValue(value=document_id),
                     )
+                ]
+            )
+        )
+        self._client.delete(
+            collection_name=self._settings.qdrant_collection_name,
+            points_selector=selector,
+            wait=True,
+        )
+
+    # Remove only the chunks that came from one synced source file.
+    def delete_source_file_chunks(
+        self,
+        *,
+        source_provider: str,
+        source_file_id: str,
+        ingest_origin: str,
+    ) -> None:
+        selector = models.FilterSelector(
+            filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="source_provider",
+                        match=models.MatchValue(value=source_provider),
+                    ),
+                    models.FieldCondition(
+                        key="source_file_id",
+                        match=models.MatchValue(value=source_file_id),
+                    ),
+                    models.FieldCondition(
+                        key="ingest_origin",
+                        match=models.MatchValue(value=ingest_origin),
+                    ),
                 ]
             )
         )
