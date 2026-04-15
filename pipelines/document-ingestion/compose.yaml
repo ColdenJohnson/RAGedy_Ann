@@ -33,9 +33,9 @@ services:
     entrypoint: ["python", "-m", "document_ingestion.sync"]
     env_file:
       - ../../.env
-    depends_on:
-      unstructured:
-        condition: service_healthy
+    # depends_on:
+    #   unstructured:
+    #     condition: service_healthy
     volumes:
       - ${DOC_INGEST_HOST_SYNC_STATE_DIR:-../../data/doc-ingest-state}:/workspace/state
       - ${DOC_INGEST_HOST_SYNC_CREDENTIALS_DIR:-../../data/doc-ingest-secrets}:/workspace/credentials:ro
