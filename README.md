@@ -25,7 +25,7 @@ An enterprise knowledge-management RAG system: a planner-driven LangGraph agent 
 
 ## What this is
 
-RAGedy_Ann is a self-hostable retrieval-augmented chat system targeted at enterprises (Intel, Texas Instruments, and Murugappa Group are the original pilot stakeholders). It answers questions over a private corpus — policies, decks, PDFs, design docs, internal Drive folders — with grounded citations.
+RAGedy_Ann is a self-hostable retrieval-augmented chat system targeted at enterprises in the finance / consulting vertical, built by engineers from Texas Instruments & the Murugappa Group. It answers questions over a private corpus — policies, decks, PDFs, design docs, internal Drive folders — with grounded citations.
 
 The whole stack runs from a single root `compose.yaml`. Documents land in Qdrant Cloud through one of two ingestion paths, the LangGraph agent retrieves and synthesises an answer, and Open WebUI is the chat surface that users see.
 
@@ -35,6 +35,10 @@ Design priorities, in order:
 2. **Hybrid retrieval.** Dense semantics catches paraphrase; BM25 sparse catches exact names, IDs, and acronyms. Reciprocal rank fusion combines both.
 3. **Operational simplicity.** One `.env`, one `docker compose up`, OpenAI-compatible everywhere so any client (Open WebUI, IDE, custom app) can plug in without code changes.
 4. **Provider neutrality at the LLM layer.** LiteLLM proxies Anthropic and OpenRouter behind aliases so models can swap without touching the agent.
+
+Core Team Members:
+1. Colden Johnson — AI Automation Engineer, Texas Instruments
+2. Krishna Thiagarajan — Forward Deployment Engineer, Murugappa Group
 
 ---
 
